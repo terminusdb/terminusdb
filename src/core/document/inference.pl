@@ -34,10 +34,13 @@ escape_at_prefixed_keys(Value, EscapedValue) :-
         ->  atom_concat('@', Key, EscapedKey)
         ;   EscapedKey = Key
         ),
-        % Recursively escape nested dicts
         escape_at_prefixed_keys(Val, EscapedVal)
     ), Pairs, EscapedPairs),
     dict_pairs(EscapedValue, Tag, EscapedPairs).
+escape_at_prefixed_keys(Value, EscapedValue) :-
+    is_list(Value),
+    !,
+    maplist(escape_at_prefixed_keys, Value, EscapedValue).
 escape_at_prefixed_keys(Value, Value).
 
 
@@ -1018,8 +1021,9 @@ is_list(Value) =>
     % Arrays are valid JSON values for sys:JSON
     no_captures(Captures),
     inference_level_note(5),
+    escape_at_prefixed_keys(Value, EscapedValue),
     Annotated = success(json{ '@type' : Type,
-                              '@value' : Value }).
+                              '@value' : EscapedValue }).
 check_value_type_(_Schema,_Prefixes,Value,Type,_Annotated,_Captures),
 is_list(Value) =>
     throw(error(schema_check_failure([witness{ '@type' : unexpected_list,
@@ -1243,10 +1247,10 @@ text(Id) =>
 infer_type_or_check_(_Schema, _Prefixes, Super, Value, _Inferred_Type, Annotated, Captures),
 Super = 'http://terminusdb.com/schema/sys#JSON',
 \+ is_dict(Value) =>
-    % Handle primitive JSON types: strings, numbers, booleans, null
     no_captures(Captures),
+    escape_at_prefixed_keys(Value, EscapedValue),
     Annotated = success(json{ '@type' : Super,
-                              '@value' : Value }).
+                              '@value' : EscapedValue }).
 infer_type_or_check_(_Schema, _Prefixes, Super, Dictionary, _Inferred_Type, Annotated, Captures),
 memberchk(Super, ['http://terminusdb.com/schema/sys#JSON',
                   'http://terminusdb.com/schema/sys#JSONDocument']) =>

@@ -2,6 +2,7 @@
               is_json_document_type/1,
               is_json_subdocument_type/1,
               json_document_triple/3,
+              json_subdocument_triple/2,
               json_subdocument_triple/4,
               assign_json_document_id/2,
               get_json_object/3,
@@ -284,6 +285,10 @@ unescape_at_prefixed_keys(Value, UnescapedValue) :-
         unescape_at_prefixed_keys(Val, UnescapedVal)
     ), Pairs, UnescapedPairs),
     dict_pairs(UnescapedValue, Tag, UnescapedPairs).
+unescape_at_prefixed_keys(Value, UnescapedValue) :-
+    is_list(Value),
+    !,
+    maplist(unescape_at_prefixed_keys, Value, UnescapedValue).
 unescape_at_prefixed_keys(Value, Value).
 
 insert_json_object(Query_Context, JSON, Id) :-
@@ -337,6 +342,16 @@ test(assign_json_document_id,[]) :-
     assign_json_document_id(Prefixes,Id),
     atom_concat('foo/JSONDocument/', _, Id),
     ends_with_uuid_v7(Id).
+
+test(unescape_at_prefixed_keys_inside_lists,[]) :-
+    unescape_at_prefixed_keys(
+        json{ rows: [ json{ '@@id': "x",
+                            nested: [ json{ '@@type': "y" } ] } ] },
+        Unescaped),
+    get_dict(rows, Unescaped, [Row]),
+    get_dict('@id', Row, "x"),
+    get_dict(nested, Row, [Nested]),
+    get_dict('@type', Nested, "y").
 
 test(generate_data_triples,[]) :-
     JSON = json{
