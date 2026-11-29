@@ -349,6 +349,13 @@ value_json(V^^T,json{ '@value' : JV, '@type' : JT},Context) :-
 value_json(X,O,_) :-
     value_json(X,O).
 
+sys_json_content_node(Value, Node) :-
+    is_dict(Value),
+    global_prefix_expand(sys:'JSON', Sys_JSON),
+    get_dict('@type', Value, Sys_JSON),
+    del_dict('@type', Value, _, Payload),
+    json_subdocument_triple(Payload, hash(_, Node)).
+
 get_all_path_values(JSON,Path_Values) :-
     get_all_path_values(JSON,_{},Path_Values).
 get_all_path_values(JSON,Prefixes,Path_Values) :-
@@ -372,11 +379,22 @@ get_value(Elaborated, _, Value) :-
 get_value(Elaborated,Prefixes,Value) :-
     is_dict(Elaborated),
     get_dict('@container',Elaborated,List_Type),
-    memberchk(List_Type, ["@array", "@list", "@set"]),
+    memberchk(List_Type, ["@array", "@list"]),
     !,
     get_dict('@value',Elaborated, List),
     member(Elt,List),
     get_value(Elt,Prefixes,Value).
+get_value(Elaborated,Prefixes,Value) :-
+    is_dict(Elaborated),
+    get_dict('@container',Elaborated,"@set"),
+    !,
+    get_dict('@value',Elaborated, List),
+    findall(Member_Value,
+            (   member(Elt,List),
+                get_value(Elt,Prefixes,Member_Value)),
+            Member_Values),
+    sort(Member_Values, Values),
+    member(Value, Values).
 get_value(Elaborated,Prefixes,Value) :-
     is_dict(Elaborated),
     get_dict('@container',Elaborated,Table_Type),
@@ -386,6 +404,9 @@ get_value(Elaborated,Prefixes,Value) :-
     member(List,Table),
     member(Elt,List),
     get_value(Elt,Prefixes,Value).
+get_value(Elaborated, _, Value) :-
+    sys_json_content_node(Elaborated, Value),
+    !.
 get_value(Elaborated,Prefixes,Value) :-
     is_dict(Elaborated),
     get_dict('@value',Elaborated,_),
@@ -13537,6 +13558,60 @@ test(document_valuehash,
            baz: 42},
 
         'Thing/78b07792a224ec58ac4b7688707482a1f42a7a695a907f5780d11dc634739aae').
+
+test(document_valuehash_sys_json_payload,
+     [setup((setup_temp_store(State),
+             create_db_with_empty_schema("admin","foo"),
+             resolve_absolute_string_descriptor("admin/foo", Desc)
+            )),
+      cleanup(teardown_temp_store(State))]) :-
+    Schema = _{ '@type': "Class",
+                '@id': "JsonThing",
+                '@key': _{'@type': "ValueHash"},
+                name: "xsd:string",
+                json: "sys:JSON"},
+    Doc_A = _{ '@type': "JsonThing",
+               name: "same",
+               json: json{ outer: json{ inner: "one", n: 1 }}},
+    Doc_B = _{ '@type': "JsonThing",
+               name: "same",
+               json: json{ outer: json{ inner: "two", n: 1 }}},
+
+    with_test_transaction(Desc, C0, insert_schema_document(C0, Schema)),
+    with_test_transaction(Desc, C1, insert_document(C1, Doc_A, Id_A)),
+    with_test_transaction(Desc, C2, insert_document(C2, Doc_B, Id_B)),
+
+    Id_A \= Id_B.
+
+test(document_valuehash_set_canonical,
+     [setup((setup_temp_store(State),
+             create_db_with_empty_schema("admin","foo"),
+             create_db_with_empty_schema("admin","bar"),
+             resolve_absolute_string_descriptor("admin/foo", Desc1),
+             resolve_absolute_string_descriptor("admin/bar", Desc2)
+            )),
+      cleanup(teardown_temp_store(State))]) :-
+    Schema = _{ '@type': "Class",
+                '@id': "SetThing",
+                '@key': _{'@type': "ValueHash"},
+                tags: _{'@type': "Set",
+                        '@class': "xsd:string"}},
+
+    test_generated_document_id(
+        Desc1,
+        Schema,
+        _{ '@type': "SetThing",
+           tags: ["a", "b", "a"]},
+        Id_A),
+
+    test_generated_document_id(
+        Desc2,
+        Schema,
+        _{ '@type': "SetThing",
+           tags: ["b", "a"]},
+        Id_B),
+
+    Id_A = Id_B.
 
 test(document_uuid_v7,
      [setup((setup_temp_store(State),
