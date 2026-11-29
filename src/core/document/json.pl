@@ -508,6 +508,9 @@ normalize_json_value(V, Type, Hint, Val) :-
 
 raw(JValue,Value) :-
     raw(JValue,[],Value).
+raw(JValue,_,Value) :-
+    sys_json_content_node(JValue, Value),
+    !.
 raw(JValue,Hint,Value) :-
     is_dict(JValue),
     !,
@@ -13510,6 +13513,28 @@ test(document_hash,
            bar: (0.5),
            baz: 42},
         'Thing/3fd2bf062f0655d2c37084467c96cb4144de9078cb9034fb0c945a9d6a563fe7').
+
+test(document_hash_sys_json_payload,
+     [setup((setup_temp_store(State),
+             create_db_with_empty_schema("admin","foo"),
+             resolve_absolute_string_descriptor("admin/foo", Desc)
+            )),
+      cleanup(teardown_temp_store(State))]) :-
+    Schema = _{ '@type': "Class",
+                '@id': "JsonThing",
+                '@key': _{'@type': "Hash",
+                          '@fields': ["payload"]},
+                payload: "sys:JSON"},
+    Doc_A = _{ '@type': "JsonThing",
+               payload: json{ outer: json{ inner: "one", n: 1 }}},
+    Doc_B = _{ '@type': "JsonThing",
+               payload: json{ outer: json{ inner: "two", n: 1 }}},
+
+    with_test_transaction(Desc, C0, insert_schema_document(C0, Schema)),
+    with_test_transaction(Desc, C1, insert_document(C1, Doc_A, Id_A)),
+    with_test_transaction(Desc, C2, insert_document(C2, Doc_B, Id_B)),
+
+    Id_A \= Id_B.
 
 test(document_random,
      [setup((setup_temp_store(State),
