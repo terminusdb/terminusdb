@@ -15942,6 +15942,16 @@ test(json_subobject,
                  name:"testing"
                }.
 
+test(sys_json_escapes_at_keys_inside_arrays, []) :-
+    escape_at_prefixed_keys(
+        json{ payload: [ json{ '@id': "x",
+                               nested: [ json{ '@type': "y" } ] } ] },
+        Escaped),
+    get_dict(payload, Escaped, [Row]),
+    get_dict('@@id', Row, "x"),
+    get_dict(nested, Row, [Nested]),
+    get_dict('@@type', Nested, "y").
+
 test(top_level_json_with_id,
      [setup((setup_temp_store(State),
              test_document_label_descriptor(Desc),
