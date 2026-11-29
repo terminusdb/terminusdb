@@ -34,7 +34,6 @@ escape_at_prefixed_keys(Value, EscapedValue) :-
         ->  atom_concat('@', Key, EscapedKey)
         ;   EscapedKey = Key
         ),
-        % Recursively escape nested values
         escape_at_prefixed_keys(Val, EscapedVal)
     ), Pairs, EscapedPairs),
     dict_pairs(EscapedValue, Tag, EscapedPairs).
@@ -1248,7 +1247,6 @@ text(Id) =>
 infer_type_or_check_(_Schema, _Prefixes, Super, Value, _Inferred_Type, Annotated, Captures),
 Super = 'http://terminusdb.com/schema/sys#JSON',
 \+ is_dict(Value) =>
-    % Handle primitive JSON values and arrays: strings, numbers, booleans, null
     no_captures(Captures),
     escape_at_prefixed_keys(Value, EscapedValue),
     Annotated = success(json{ '@type' : Super,
