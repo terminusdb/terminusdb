@@ -1873,10 +1873,13 @@ test(decimal_canonical_strips_leading_plus_and_zeros, []) :-
 
 test(xsd_version_param_accepts_supported_versions, []) :-
     xsd_version_param('1.1', '1.1'),
+    (   current_prolog_flag(terminusdb_enterprise, Prior)
+    ->  true
+    ;   Prior = false),
     setup_call_cleanup(
         set_prolog_flag(terminusdb_enterprise, true),
         xsd_version_param('1.0', '1.0'),
-        set_prolog_flag(terminusdb_enterprise, false)).
+        set_prolog_flag(terminusdb_enterprise, Prior)).
 
 test(xsd_version_param_10_requires_enterprise,
      [condition(\+ config:is_enterprise),
