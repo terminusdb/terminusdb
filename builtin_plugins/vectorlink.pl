@@ -1659,7 +1659,9 @@ plugins:post_delete_db_hook(Organization, DB_Name) :-
         % Engine init can outlast the default request wait right after
         % boot; a domain delete that times out would orphan the search
         % index, so wait for the engine with a wider window first.
-        readiness:await_readiness(vectorlink, 60, 10, Engine_State),
+        readiness:readiness_timeout(Base_Timeout),
+        Engine_Timeout is max(60, Base_Timeout * 10),
+        readiness:await_readiness(vectorlink, Engine_Timeout, 10, Engine_State),
         (   Engine_State == ready
         ->  catch(io_delete_domain(Endpoint, Domain),
                   Delete_Error,
