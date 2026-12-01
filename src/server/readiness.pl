@@ -154,10 +154,6 @@ server_ready :-
     ->  true
     ;   \+ component_state(_, _)).
 
-%% blocking_component_state(+State) is nondet.
-%
-%  States of the components that hold server readiness — every
-%  registered component except those declared background.
 blocking_component_state(State) :-
     component_state(Component, State),
     \+ background_readiness_component(Component).
@@ -381,7 +377,7 @@ test("background components do not hold server readiness",
              readiness_pending(background),
              readiness_ready(engine),
              mark_hooks_done)),
-      cleanup((retractall(plugins:background_readiness_component(_)),
+      cleanup((retract(plugins:background_readiness_component(background)),
                reset_readiness))]) :-
     assertion(server_ready),
     readiness_failed(background, init_broken),
