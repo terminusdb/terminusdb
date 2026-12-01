@@ -446,7 +446,8 @@ readiness_component(_) :- fail.
 %  Multifile hook: like readiness_component/1, but the component does not
 %  hold server readiness — probes report ready while it initializes.
 %  Requests that need it still wait through readiness:await_readiness/2,
-%  and boot still fails on its init error.
+%  and boot still fails on its init error. The component must still be
+%  declared through readiness_component/1 to be registered at all.
 background_readiness_component(_) :- fail.
 
 :- begin_tests(foreign_plugin_loader, [concurrent(false)]).
