@@ -144,6 +144,18 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
         return Ok(());
     }
 
+    // Per-stage timing: initialization cost scales with the tenant's
+    // vector store, and each stage reports its cumulative elapsed time to
+    // identify which one dominates.
+    let started = std::time::Instant::now();
+    let stage = |name: &str| {
+        terminusdb_webserver::log::log_info(format!(
+            "[vectorlink] init stage {} | elapsed_ms={}",
+            name,
+            started.elapsed().as_millis()
+        ));
+    };
+
     // Without the webserver (e.g. `terminusdb mcp` stdio) this installs a
     // dedicated background runtime — the engine needs a reactor, not HTTP.
     let handle = terminusdb_webserver::dispatch::tokio_handle_or_install()
@@ -168,6 +180,7 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
     let tokenizer =
         vectorlink::chunk::io_load_tokenizer(std::path::Path::new(&config.tokenizer_path))
             .map_err(|e| format!("failed to load tokenizer {}: {}", config.tokenizer_path, e))?;
+    stage("tokenizer");
 
     let data_path = std::path::Path::new(&config.data_dir);
     std::fs::create_dir_all(data_path)
@@ -181,6 +194,7 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
         &data_path.join("embed_cache"),
         config.embed_cache_size,
     );
+    stage("embed_cache");
 
     let dim = config.embed_provider.expected_dim();
     let store = Arc::new(vectorlink::store::lance::LanceStore::new(
@@ -189,6 +203,7 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
         config.lance_index_cache_bytes,
         config.lance_metadata_cache_bytes,
     ));
+    stage("lance_store");
 
     let service = vectorlink::service::SearchService::new_with_cache(
         store.clone(),
@@ -196,6 +211,7 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
         tokenizer,
         embed_cache,
     );
+    stage("service");
 
     // Startup cleanup: remove stale compaction branches left by a
     // crashed compaction (mirrors vectorlink's own server startup).
@@ -205,10 +221,12 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
             "[vectorlink] read-only mode: skipping startup compaction cleanup".to_string(),
         );
     } else {
+        stage("compaction_cleanup_start");
         let cleanup_store = store.clone();
         let cleaned = handle
             .block_on(async move { cleanup_store.io_cleanup_compaction_branches().await })
             .map_err(|e| format!("compaction branch cleanup failed: {}", e))?;
+        stage("compaction_cleanup_done");
         if !cleaned.is_empty() {
             terminusdb_webserver::log::log_info(format!(
                 "[vectorlink] cleaned {} stale compaction branch(es) from crashed compaction(s)",
