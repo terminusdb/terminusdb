@@ -9,6 +9,7 @@
               pre_server_startup_hook/1,
               post_server_startup_hook/1,
               readiness_component/1,
+              background_readiness_component/1,
               enrich_history/5,
               enrich_history/6,
               load_plugins/0,
@@ -50,6 +51,8 @@
 :- multifile pre_server_startup_hook/1.
 :- multifile post_server_startup_hook/1.
 :- multifile readiness_component/1.
+:- multifile background_readiness_component/1.
+:- dynamic background_readiness_component/1.
 :- multifile embedding_for_type/4.
 :- multifile embedding_for_type/3.
 :- multifile vectorlink_admin_user/1.
@@ -437,6 +440,14 @@ post_fast_forward_hook(_, _) :- fail.
 %  readiness via readiness:readiness_ready/1 or
 %  readiness:readiness_failed/2 when its initialization finishes.
 readiness_component(_) :- fail.
+
+%% background_readiness_component(-Component) is nondet.
+%
+%  Multifile hook: like readiness_component/1, but the component does not
+%  hold server readiness — probes report ready while it initializes.
+%  Requests that need it still wait through readiness:await_readiness/2,
+%  and boot still fails on its init error.
+background_readiness_component(_) :- fail.
 
 :- begin_tests(foreign_plugin_loader, [concurrent(false)]).
 

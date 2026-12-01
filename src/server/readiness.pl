@@ -141,15 +141,26 @@ await_terminal(Component, State) :-
 
 %% server_ready is semidet.
 %
-%  The server is ready when no component is pending or failed and either
-%  the startup hooks have completed or no component ever registered
-%  (untracked deployments keep reporting ready, as before).
+%  The server is ready when no blocking component is pending or failed
+%  and either the startup hooks have completed or no component ever
+%  registered (untracked deployments keep reporting ready, as before).
+%  Components declared via plugins:background_readiness_component/1
+%  initialize after probes already report ready; their requests still
+%  wait through await_readiness/2.
 server_ready :-
-    \+ component_state(_, pending),
-    \+ component_state(_, failed(_)),
+    \+ blocking_component_state(pending),
+    \+ blocking_component_state(failed(_)),
     (   hooks_done
     ->  true
     ;   \+ component_state(_, _)).
+
+%% blocking_component_state(+State) is nondet.
+%
+%  States of the components that hold server readiness — every
+%  registered component except those declared background.
+blocking_component_state(State) :-
+    component_state(Component, State),
+    \+ background_readiness_component(Component).
 
 %% publish_readiness is det.
 %
@@ -363,5 +374,19 @@ test("server_ready stays false for a failed component",
              mark_hooks_done)),
       cleanup(reset_readiness)]) :-
     assertion(\+ server_ready).
+
+test("background components do not hold server readiness",
+     [setup((reset_readiness,
+             assertz(plugins:background_readiness_component(background)),
+             readiness_pending(background),
+             readiness_ready(engine),
+             mark_hooks_done)),
+      cleanup((retractall(plugins:background_readiness_component(_)),
+               reset_readiness))]) :-
+    assertion(server_ready),
+    readiness_failed(background, init_broken),
+    assertion(server_ready),
+    await_readiness(background, 0.1, 3, Outcome),
+    assertion(Outcome == failed(init_broken)).
 
 :- end_tests(readiness).
