@@ -1656,11 +1656,20 @@ auto_configure_indexer :-
 plugins:post_delete_db_hook(Organization, DB_Name) :-
     (   vectorlink_endpoint(Endpoint)
     ->  format(atom(Domain), "~w/~w", [Organization, DB_Name]),
-        catch(io_delete_domain(Endpoint, Domain),
-              Delete_Error,
-              format(user_error,
-                     "[ERROR] Failed to delete search domain '~w' from engine: ~q~n",
-                     [Domain, Delete_Error])),
+        % Engine init can outlast the default request wait right after
+        % boot; a domain delete that times out would orphan the search
+        % index, so wait for the engine with a wider window first.
+        readiness:await_readiness(vectorlink, 60, 10, Engine_State),
+        (   Engine_State == ready
+        ->  catch(io_delete_domain(Endpoint, Domain),
+                  Delete_Error,
+                  format(user_error,
+                         "[ERROR] Failed to delete search domain '~w' from engine: ~q~n",
+                         [Domain, Delete_Error]))
+        ;   format(user_error,
+                   "[ERROR] Search engine not ready (~w); search index for '~w' was not deleted~n",
+                   [Engine_State, Domain])
+        ),
         % Abort any active indexer tasks for this domain (FFI predicate
         % registered by Rust runtime — guard with current_predicate).
         (   plugin_api:indexer_available
