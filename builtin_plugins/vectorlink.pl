@@ -1440,6 +1440,7 @@ handle_delete_domain_response(Status, Body, URL) :-
 
 :- multifile plugins:post_server_startup_hook/1.
 :- multifile plugins:readiness_component/1.
+:- multifile plugins:background_readiness_component/1.
 
 %% readiness_component(-Component) is nondet.
 %
@@ -1448,6 +1449,15 @@ handle_delete_domain_response(Status, Body, URL) :-
 %  embedded_dispatch/6 holds requests until init_embedded_engine/0
 %  reports ready (or failed) instead of erroring during boot.
 plugins:readiness_component(vectorlink) :-
+    config:indexer_backend(vectorlink).
+
+%% background_readiness_component(-Component) is nondet.
+%
+%  Engine initialization scales with the tenant's vector data, so it must
+%  not hold pod readiness: document serving does not need the engine.
+%  Search and indexing requests still wait through embedded_await_engine/2,
+%  and boot still aborts when init fails.
+plugins:background_readiness_component(vectorlink) :-
     config:indexer_backend(vectorlink).
 
 %% post_server_startup_hook(+Port) is det.
