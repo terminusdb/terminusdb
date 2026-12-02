@@ -214,24 +214,16 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
 
     // Startup cleanup: remove stale compaction branches left by a
     // crashed compaction (mirrors vectorlink's own server startup).
-    // A write — skipped entirely in read-only mode.
+    // A write — skipped entirely in read-only mode. It runs as a
+    // throttled background pass, so engine init does not wait for the
+    // per-domain index-dir scan.
     if service.is_read_only() {
         terminusdb_webserver::log::log_info(
             "[vectorlink] read-only mode: skipping startup compaction cleanup".to_string(),
         );
     } else {
-        stage("compaction_cleanup_start");
-        let cleanup_store = store.clone();
-        let cleaned = handle
-            .block_on(async move { cleanup_store.io_cleanup_compaction_branches().await })
-            .map_err(|e| format!("compaction branch cleanup failed: {}", e))?;
-        stage("compaction_cleanup_done");
-        if !cleaned.is_empty() {
-            terminusdb_webserver::log::log_info(format!(
-                "[vectorlink] cleaned {} stale compaction branch(es) from crashed compaction(s)",
-                cleaned.len()
-            ));
-        }
+        store.spawn_startup_cleanup(handle.clone());
+        stage("compaction_cleanup_spawned");
     }
     // No auth layer: requests only reach this router through the FFI from
     // already-authorized Prolog handlers.
