@@ -144,12 +144,11 @@ fn init_engine(data_dir: String, tokenizer_path: String) -> Result<(), String> {
         return Ok(());
     }
 
-    // Per-stage timing: initialization cost scales with the tenant's
-    // vector store, and each stage reports its cumulative elapsed time to
-    // identify which one dominates.
+    // Per-stage timing stays at debug level: it is diagnostic, not part of
+    // normal startup logs.
     let started = std::time::Instant::now();
     let stage = |name: &str| {
-        terminusdb_webserver::log::log_info(format!(
+        terminusdb_webserver::log::log_debug(format!(
             "[vectorlink] init stage {} | elapsed_ms={}",
             name,
             started.elapsed().as_millis()
