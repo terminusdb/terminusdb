@@ -12,6 +12,7 @@
 
 [![Issues](https://img.shields.io/github/issues/terminusdb/terminusdb)](https://github.com/terminusdb/terminusdb/issues)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=terminusdb-terminusdb)](https://insights.linuxfoundation.org/project/terminusdb-terminusdb)
 
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
