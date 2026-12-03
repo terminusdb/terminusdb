@@ -46,6 +46,6 @@
   "overrides": {
     "serialize-javascript": "^7.1.4",
     "minimatch": "^11.0.2",
-    "glob": "^14.0.3"
+    "glob": "^14.0.7"
   }
 }
