@@ -16,6 +16,7 @@
               commit_id_uri/3,
               commit_uri_to_history_commit_ids/3,
               commit_uri_to_parent_uri/3]).
+:- use_module(library(apply)).
 :- use_module(library(assoc)).
 :- use_module(library(uri)).
 :- use_module(library(lists)).
