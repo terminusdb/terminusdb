@@ -3,7 +3,7 @@
           ]).
 
 :- use_module(core(api/api_indexer),
-             [indexer_process_commit/4, indexer_next_commit/4,
+             [indexer_process_commit/4,
               count_indexable_documents/4,
               embedding_type_queries/2,
               schema_store_indices_for_descriptor/2,
@@ -13,7 +13,10 @@
                             resolve_relative_descriptor/3]).
 :- use_module(core(transaction/ref_entity),
              [branch_head_commit/3,
-              commit_uri_to_history_commit_ids/3]).
+              commit_id_uri/3,
+              commit_uri_to_history_commit_ids/3,
+              commit_uri_to_parent_uri/3]).
+:- use_module(library(assoc)).
 :- use_module(library(uri)).
 :- use_module(library(lists)).
 :- use_module(library(yall)).
@@ -53,13 +56,13 @@ indexer_process_commit_handler(Request, OutStream) :-
     get_dict(query, Request, QueryString),
     parse_query(QueryString, BranchName, CommitId, Mode),
     Mode == "next",
-    (   indexer_next_commit(Path, BranchName, CommitId, NextCommitRaw)
+    (   indexer_next_commit_cached(Path, BranchName, CommitId, NextCommitRaw)
     ->  true
     ;   NextCommitRaw = 'None'
     ),
     NextCommitRaw == 'None',
     !,
-    commit_count_for_branch(Path, BranchName, CommitCount),
+    commit_count_cached(Path, BranchName, CommitCount),
     store_indices_for_branch(Path, BranchName, StoreIndices),
     store_clustering_for_branch(Path, BranchName, StoreClustering),
     format(OutStream, 'Status: 200\n', []),
@@ -79,21 +82,18 @@ indexer_process_commit_handler(Request, OutStream) :-
     parse_query(QueryString, BranchName, CommitId, Mode),
     (   Mode == "next"
     ->  % CommitId is the last indexed commit — find the next one.
-        (   indexer_next_commit(Path, BranchName, CommitId, NextCommitRaw)
+        (   indexer_next_commit_cached(Path, BranchName, CommitId, NextCommitRaw)
         ->  NextCommitRaw \== 'None'
         ;   fail
         ),
         CommitToProcess = NextCommitRaw
     ;   Mode == "first"
     ->  % Never indexed — find the first commit in the branch.
-        first_commit_for_branch(Path, BranchName, CommitToProcess)
+        first_commit_cached(Path, BranchName, CommitToProcess)
     ;   % mode=process — process the given commit directly.
         CommitToProcess = CommitId
     ),
-    (   commit_count_for_branch(Path, BranchName, CommitCount)
-    ->  true
-    ;   CommitCount = 0
-    ),
+    commit_count_cached(Path, BranchName, CommitCount),
     store_indices_for_branch(Path, BranchName, StoreIndices),
     store_clustering_for_branch(Path, BranchName, StoreClustering),
     % Compute document count using fast Rust change detection.
@@ -104,7 +104,7 @@ indexer_process_commit_handler(Request, OutStream) :-
     ;   DocCount = 0
     ),
     % Find the next commit after the one we're processing (for the chain).
-    (   indexer_next_commit(Path, BranchName, CommitToProcess, NextCommit)
+    (   indexer_next_commit_cached(Path, BranchName, CommitToProcess, NextCommit)
     ->  true
     ;   NextCommit = 'None'
     ),
@@ -160,18 +160,80 @@ parse_query(QueryString, BranchName, CommitId, Mode) :-
     ;   Mode = "process"
     ).
 
-%% first_commit_for_branch(+Path, +BranchName, -FirstCommitId) is det.
-%
-%  Finds the first (oldest) commit in the branch history.
-%  Used when tdb-search has never indexed this branch (commit ID is empty).
-first_commit_for_branch(Path, BranchName, FirstCommitId) :-
+:- thread_local indexer_branch_history_cache/6.
+
+first_commit_cached(Path, BranchName, FirstCommitId) :-
+    branch_history_for_indexer(Path, BranchName, _HeadId, FirstCommitId, _Count, _NextMap).
+
+commit_count_cached(Path, BranchName, Count) :-
+    branch_history_for_indexer(Path, BranchName, _HeadId, _FirstId, Count, _NextMap).
+
+indexer_next_commit_cached(Path, BranchName, CommitIdRaw, NextCommit) :-
+    branch_history_for_indexer(Path, BranchName, HeadId, FirstId, _Count, NextMap),
+    text_to_string(CommitIdRaw, CommitId),
+    (   CommitId == HeadId
+    ->  NextCommit = 'None'
+    ;   get_assoc(CommitId, NextMap, NextCommit)
+    ->  true
+    ;   NextCommit = FirstId
+    ).
+
+branch_history_for_indexer(Path, BranchName, HeadId, FirstId, Count, NextMap) :-
     resolve_absolute_string_descriptor(Path, Descriptor),
     branch_descriptor{branch_name: BranchName} :< Descriptor,
     get_dict(repository_descriptor, Descriptor, Repository_Descriptor),
-    branch_head_commit(Repository_Descriptor, BranchName, Head_Commit_Uri),
-    commit_uri_to_history_commit_ids(Repository_Descriptor,
-                                     Head_Commit_Uri,
-                                     [FirstCommitId|_]).
+    branch_head_commit(Repository_Descriptor, BranchName, HeadCommitUri),
+    commit_id_uri(Repository_Descriptor, HeadIdAny, HeadCommitUri),
+    text_to_string(HeadIdAny, HeadId),
+    (   indexer_branch_history_cache(Path, CachedHeadId, _CachedHeadUri, FirstId, Count, NextMap),
+        CachedHeadId == HeadId
+    ->  true
+    ;   (   indexer_branch_history_cache(Path, CachedHeadId, CachedHeadUri, OldFirstId, OldCount, OldMap),
+            append_branch_history(Repository_Descriptor, HeadCommitUri, CachedHeadUri, CachedHeadId,
+                                  OldFirstId, OldCount, OldMap, FirstId, Count, NextMap)
+        ->  store_branch_history(Path, HeadId, HeadCommitUri, FirstId, Count, NextMap)
+        ;   build_branch_history(Repository_Descriptor, HeadCommitUri, FirstId, Count, NextMap),
+            store_branch_history(Path, HeadId, HeadCommitUri, FirstId, Count, NextMap)
+        )
+    ).
+
+build_branch_history(Repository_Descriptor, HeadCommitUri, FirstId, Count, NextMap) :-
+    commit_uri_to_history_commit_ids(Repository_Descriptor, HeadCommitUri, History),
+    maplist([Id, IdString]>>text_to_string(Id, IdString), History, Ids),
+    Ids = [FirstId|_],
+    Count = length(Ids),
+    empty_assoc(Map0),
+    history_next_map(Ids, Map0, NextMap).
+
+append_branch_history(Repository_Descriptor, NewHeadUri, OldHeadUri, OldHeadId,
+                      OldFirstId, OldCount, OldMap, FirstId, Count, NextMap) :-
+    collect_new_commits(Repository_Descriptor, NewHeadUri, OldHeadUri, NewestFirst),
+    reverse(NewestFirst, Segment),
+    maplist([Id, IdString]>>text_to_string(Id, IdString), Segment, SegmentStrings),
+    extend_next_map(OldHeadId, SegmentStrings, OldMap, NextMap),
+    length(SegmentStrings, SegmentCount),
+    Count is OldCount + SegmentCount,
+    FirstId = OldFirstId.
+
+collect_new_commits(_, Uri, Uri, []) :- !.
+collect_new_commits(Repository_Descriptor, Uri, OldHeadUri, [Id|Rest]) :-
+    commit_id_uri(Repository_Descriptor, Id, Uri),
+    commit_uri_to_parent_uri(Repository_Descriptor, Uri, ParentUri),
+    collect_new_commits(Repository_Descriptor, ParentUri, OldHeadUri, Rest).
+
+history_next_map([Before, After|Rest], Map0, Map) :-
+    put_assoc(Before, After, Map0, Map1),
+    history_next_map([After|Rest], Map1, Map).
+history_next_map(_, Map, Map).
+
+extend_next_map(_, [], Map, Map).
+extend_next_map(Previous, [Commit|Rest], Map0, Map) :-
+    put_assoc(Previous, Commit, Map0, Map1),
+    extend_next_map(Commit, Rest, Map1, Map).
+
+store_branch_history(Path, HeadId, HeadUri, FirstId, Count, NextMap) :-
+    retractall(indexer_branch_history_cache(Path, _, _, _, _, _)),
+    asserta(indexer_branch_history_cache(Path, HeadId, HeadUri, FirstId, Count, NextMap)).
 
 %% commit_count_for_branch(+Path, +BranchName, -Count) is semidet.
 %
@@ -192,16 +254,13 @@ commit_count_for_branch(Path, BranchName, Count) :-
 %
 %  Finds the parent (predecessor) of CommitId in the branch history.
 %  Returns 'none' if CommitId is the first (oldest) commit in the branch.
-parent_commit_for_branch(Path, BranchName, CommitId, ParentCommit) :-
+parent_commit_for_branch(Path, _BranchName, CommitId, ParentCommit) :-
     resolve_absolute_string_descriptor(Path, Descriptor),
-    branch_descriptor{branch_name: BranchName} :< Descriptor,
     get_dict(repository_descriptor, Descriptor, Repository_Descriptor),
-    branch_head_commit(Repository_Descriptor, BranchName, Head_Commit_Uri),
-    commit_uri_to_history_commit_ids(Repository_Descriptor,
-                                     Head_Commit_Uri,
-                                     History),
-    (   append(_, [Parent, CommitId|_], History)
-    ->  text_to_string(Parent, ParentCommit)
+    (   commit_id_uri(Repository_Descriptor, CommitId, Commit_Uri),
+        commit_uri_to_parent_uri(Repository_Descriptor, Commit_Uri, Parent_Uri),
+        commit_id_uri(Repository_Descriptor, Parent_Id, Parent_Uri)
+    ->  text_to_string(Parent_Id, ParentCommit)
     ;   ParentCommit = "none"
     ).
 
