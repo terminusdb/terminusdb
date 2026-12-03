@@ -423,5 +423,68 @@ describe('valuehash-subdocuments', function () {
 
       expect(await triplesContaining(agent, childFragment)).to.have.lengthOf(0)
     })
+
+    it('reaps the shared subdocument when references are removed by triple-level WOQL', async function () {
+      const childId = await insertSharedParents()
+      const childFragment = childId.split('/').pop()
+
+      await woql.post(agent, {
+        '@type': 'And',
+        and: ['VP/one', 'VP/two'].map((parent) => ({
+          '@type': 'DeleteTriple',
+          subject: { '@type': 'NodeValue', node: parent },
+          predicate: { '@type': 'NodeValue', node: 'sub' },
+          object: { '@type': 'Value', node: childId },
+        })),
+      })
+
+      expect(await triplesContaining(agent, childFragment)).to.have.lengthOf(0)
+    })
+  })
+
+  describe('valuehash keys and inheritance', function () {
+    // Keys are not inherited: a subclass that does not redeclare @key is
+    // randomly keyed even when its superclass is keyed by ValueHash. These
+    // tests pin that semantics, because the orphan cascade membership relies
+    // on direct key detection matching id generation.
+    const inheritSchema = [
+      { '@type': 'Class', '@id': 'VHBase', '@subdocument': [], '@key': { '@type': 'ValueHash' }, name: 'xsd:string' },
+      { '@type': 'Class', '@id': 'VHKeyed', '@inherits': 'VHBase', '@key': { '@type': 'ValueHash' } },
+      { '@type': 'Class', '@id': 'VHPlain', '@inherits': 'VHBase' },
+      {
+        '@type': 'Class',
+        '@id': 'HP',
+        '@key': { '@type': 'Lexical', '@fields': ['k'] },
+        k: 'xsd:string',
+        keyed_sub: { '@type': 'Optional', '@class': 'VHKeyed' },
+        plain_sub: { '@type': 'Optional', '@class': 'VHPlain' },
+      },
+    ]
+
+    async function insertInheritedParents (property, type) {
+      await createSchema(inheritSchema)
+      await document.insert(agent, {
+        instance: [
+          { '@type': 'HP', k: 'one', [property]: { '@type': type, name: 'same' } },
+          { '@type': 'HP', k: 'two', [property]: { '@type': type, name: 'same' } },
+        ],
+        merge_repeats: true,
+      })
+      const result = await document.get(agent, { query: { type: 'HP', as_list: true } })
+      expect(result.body).to.have.lengthOf(2)
+      return result.body.map((doc) => doc[property]['@id'])
+    }
+
+    it('shares one node for a subclass that redeclares a ValueHash key', async function () {
+      const [oneId, twoId] = await insertInheritedParents('keyed_sub', 'VHKeyed')
+
+      expect(oneId).to.equal(twoId)
+    })
+
+    it('does not share nodes for a subclass that does not redeclare a ValueHash key', async function () {
+      const [oneId, twoId] = await insertInheritedParents('plain_sub', 'VHPlain')
+
+      expect(oneId).to.not.equal(twoId)
+    })
   })
 })
