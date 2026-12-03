@@ -28,13 +28,11 @@ sha1 = "0.10"
 #juniper = "0.15.11"
 juniper = {git="https://github.com/terminusdb-labs/juniper.git", tag = "juniper-v0.15.11-p1", default-features = false, features = ["chrono", "schema-language", "url", "uuid"]}
 serde = {version="1.0", features=["derive"]}
-float-ord = "0.3"
 regex = "1"
 sha2 = "0.10"
 aho-corasick = "0.7"
 bimap = "0.6.2"
 ordered-float = "3.0"
-regex-lexer = "0.2"
 nom = "7.1"
 chrono = { version="0.4", features=["serde"]}
 handlebars = "4.3"
