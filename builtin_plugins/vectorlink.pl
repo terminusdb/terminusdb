@@ -2961,17 +2961,24 @@ start_push_stub(Port) :-
     retractall(stub_check_response(_, _)),
     retractall(stub_push_response_override(_)),
     assertz(stub_push_call_count(0)),
-    http_handler('/last-indexed', push_stub_last_indexed, []),
-    http_handler('/push', push_stub_push, [methods([post])]),
-    http_handler('/check', push_stub_check, []),
-    http_handler('/domain', push_stub_domain_delete, [methods([delete])]),
-    http_handler('/resolve', push_stub_resolve, [methods([post])]),
-    http_handler('/candidates', push_stub_candidates, [methods([post])]),
-    http_handler('/embeddings', push_stub_embeddings, [methods([get])]),
-    http_server(http_dispatch, [port(Port), workers(1)]).
+    % The stub server starts once per process and is reused across tests:
+    % see stop_push_stub/1 for why it is never stopped.
+    (   catch(http_workers(Port, _), _, fail)
+    ->  true
+    ;   http_handler('/last-indexed', push_stub_last_indexed, []),
+        http_handler('/push', push_stub_push, [methods([post])]),
+        http_handler('/check', push_stub_check, []),
+        http_handler('/domain', push_stub_domain_delete, [methods([delete])]),
+        http_handler('/resolve', push_stub_resolve, [methods([post])]),
+        http_handler('/candidates', push_stub_candidates, [methods([post])]),
+        http_handler('/embeddings', push_stub_embeddings, [methods([get])]),
+        http_server(http_dispatch, [port(Port), workers(1)])
+    ).
 
-stop_push_stub(Port) :-
-    http_stop_server(Port, []),
+stop_push_stub(_Port) :-
+    % http_stop_server/2 can hang the SWI-Prolog 10.0.x accept thread when
+    % the stop signal races connection handling; the stub is reused across
+    % tests and process exit reclaims it, so it is never stopped here.
     retractall(stub_received(_, _)),
     retractall(stub_last_indexed_response(_)),
     retractall(stub_push_call_count(_)),
