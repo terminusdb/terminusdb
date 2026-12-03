@@ -161,7 +161,8 @@ parse_query(QueryString, BranchName, CommitId, Mode) :-
     ;   Mode = "process"
     ).
 
-:- thread_local indexer_branch_history_cache/6.
+:- dynamic indexer_branch_history_cache/6.
+:- multifile plugins:post_delete_db_hook/2.
 
 first_commit_cached(Path, BranchName, FirstCommitId) :-
     branch_history_for_indexer(Path, BranchName, _HeadId, FirstCommitId, _Count, _NextMap).
@@ -180,21 +181,22 @@ indexer_next_commit_cached(Path, BranchName, CommitIdRaw, NextCommit) :-
     ).
 
 branch_history_for_indexer(Path, BranchName, HeadId, FirstId, Count, NextMap) :-
-    resolve_absolute_string_descriptor(Path, Descriptor),
+    text_to_string(Path, PathKey),
+    resolve_absolute_string_descriptor(PathKey, Descriptor),
     branch_descriptor{branch_name: BranchName} :< Descriptor,
     get_dict(repository_descriptor, Descriptor, Repository_Descriptor),
     branch_head_commit(Repository_Descriptor, BranchName, HeadCommitUri),
     commit_id_uri(Repository_Descriptor, HeadIdAny, HeadCommitUri),
     text_to_string(HeadIdAny, HeadId),
-    (   indexer_branch_history_cache(Path, CachedHeadId, _CachedHeadUri, FirstId, Count, NextMap),
+    (   indexer_branch_history_cache(PathKey, CachedHeadId, _CachedHeadUri, FirstId, Count, NextMap),
         CachedHeadId == HeadId
     ->  true
-    ;   (   indexer_branch_history_cache(Path, CachedHeadId, CachedHeadUri, OldFirstId, OldCount, OldMap),
+    ;   (   indexer_branch_history_cache(PathKey, CachedHeadId, CachedHeadUri, OldFirstId, OldCount, OldMap),
             append_branch_history(Repository_Descriptor, HeadCommitUri, CachedHeadUri, CachedHeadId,
                                   OldFirstId, OldCount, OldMap, FirstId, Count, NextMap)
-        ->  store_branch_history(Path, HeadId, HeadCommitUri, FirstId, Count, NextMap)
+        ->  store_branch_history(PathKey, HeadId, HeadCommitUri, FirstId, Count, NextMap)
         ;   build_branch_history(Repository_Descriptor, HeadCommitUri, FirstId, Count, NextMap),
-            store_branch_history(Path, HeadId, HeadCommitUri, FirstId, Count, NextMap)
+            store_branch_history(PathKey, HeadId, HeadCommitUri, FirstId, Count, NextMap)
         )
     ).
 
@@ -202,7 +204,7 @@ build_branch_history(Repository_Descriptor, HeadCommitUri, FirstId, Count, NextM
     commit_uri_to_history_commit_ids(Repository_Descriptor, HeadCommitUri, History),
     maplist([Id, IdString]>>text_to_string(Id, IdString), History, Ids),
     Ids = [FirstId|_],
-    Count = length(Ids),
+    length(Ids, Count),
     empty_assoc(Map0),
     history_next_map(Ids, Map0, NextMap).
 
@@ -235,6 +237,16 @@ extend_next_map(Previous, [Commit|Rest], Map0, Map) :-
 store_branch_history(Path, HeadId, HeadUri, FirstId, Count, NextMap) :-
     retractall(indexer_branch_history_cache(Path, _, _, _, _, _)),
     asserta(indexer_branch_history_cache(Path, HeadId, HeadUri, FirstId, Count, NextMap)).
+
+plugins:post_delete_db_hook(Organization, DB_Name) :-
+    atomic_list_concat([Organization, '/', DB_Name, '/'], '', PrefixAtom),
+    text_to_string(PrefixAtom, Prefix),
+    findall(Path,
+            (   indexer_branch_history_cache(Path, _, _, _, _, _),
+                sub_string(Path, 0, _, _, Prefix)),
+            Paths),
+    forall(member(Path, Paths),
+           retractall(indexer_branch_history_cache(Path, _, _, _, _, _))).
 
 %% commit_count_for_branch(+Path, +BranchName, -Count) is semidet.
 %
