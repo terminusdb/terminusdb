@@ -2186,7 +2186,9 @@ format_read_documents(Format, Transaction, Graph_Type, Id, Ids, Type, Query, Con
     % emitted after the CGI headers — writing it in document_stream_start
     % would corrupt the response framing. Formats that define a preamble
     % emit headers before it since a preamble is itself body output.
-    (   clause(document_stream_preamble(Format, _, _), true)
+    % A preamble that writes body output is necessarily rule-bodied, so
+    % match any clause body — clause/2 with true matches facts only.
+    (   clause(document_stream_preamble(Format, _, _), _)
     ->  ensure_document_stream_headers(Format, ConfigWithCtx)
     ;   true
     ),
