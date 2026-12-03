@@ -40,8 +40,10 @@ below.
 **Using `apt-get`**
 
 ```sh
-sudo apt-get install findutils make clang git libgmp-dev
+sudo apt-get install findutils make clang git libgmp-dev libssl-dev pkg-config protobuf-compiler
 ```
+
+`libssl-dev` and `pkg-config` are required by the Rust build's OpenSSL bindings, and `protobuf-compiler` by a transitive Cargo dependency.
 
 **Using `dnf`**
 
@@ -110,6 +112,21 @@ Install `swi-prolog`:
 ```sh
 sudo apt-get install swi-prolog
 ```
+
+On Ubuntu releases where the `stable` PPA only publishes SWI-Prolog 11 (Ubuntu 26.04 "resolute" and later), install the pinned 10.0.2 build from the PPA's `questing` packages instead, because TerminusDB does not support SWI-Prolog 11. Remove the PPA's 11.x packages first if they are installed:
+
+```sh
+sudo apt-get remove -y swi-prolog swi-prolog-x
+sudo apt-get install -y libncurses-dev
+mkdir -p /tmp/swipl10 && cd /tmp/swipl10
+curl -fLO https://ppa.launchpadcontent.net/swi-prolog/stable/ubuntu/pool/main/s/swi-prolog/swi-prolog-nox_10.0.2-2-gca913ca45-questingppa2_amd64.deb
+curl -fLO https://archive.ubuntu.com/ubuntu/pool/main/p/python3.13/libpython3.13-minimal_3.13.7-1ubuntu0.4_amd64.deb
+curl -fLO https://archive.ubuntu.com/ubuntu/pool/main/p/python3.13/libpython3.13-stdlib_3.13.7-1ubuntu0.4_amd64.deb
+curl -fLO https://archive.ubuntu.com/ubuntu/pool/main/p/python3.13/libpython3.13_3.13.7-1ubuntu0.4_amd64.deb
+sudo dpkg -i /tmp/swipl10/libpython3.13-minimal_3.13.7-1ubuntu0.4_amd64.deb /tmp/swipl10/libpython3.13-stdlib_3.13.7-1ubuntu0.4_amd64.deb /tmp/swipl10/libpython3.13_3.13.7-1ubuntu0.4_amd64.deb /tmp/swipl10/swi-prolog-nox_10.0.2-2-gca913ca45-questingppa2_amd64.deb
+```
+
+The three `libpython3.13` packages satisfy a dependency of the `questing` build; newer Ubuntu releases ship Python 3.14 instead. `libncurses-dev` provides the `libncursesw5-dev` dependency under its current name. If `dpkg` leaves broken dependencies, complete them with `sudo apt-get --fix-broken install` and verify with `swipl --version`, which must report 10.0.2.
 
 **Using `dnf`**
 
