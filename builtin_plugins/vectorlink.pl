@@ -1440,6 +1440,7 @@ handle_delete_domain_response(Status, Body, URL) :-
 
 :- multifile plugins:post_server_startup_hook/1.
 :- multifile plugins:readiness_component/1.
+:- multifile plugins:background_readiness_component/1.
 
 %% readiness_component(-Component) is nondet.
 %
@@ -1448,6 +1449,15 @@ handle_delete_domain_response(Status, Body, URL) :-
 %  embedded_dispatch/6 holds requests until init_embedded_engine/0
 %  reports ready (or failed) instead of erroring during boot.
 plugins:readiness_component(vectorlink) :-
+    config:indexer_backend(vectorlink).
+
+%% background_readiness_component(-Component) is nondet.
+%
+%  Engine initialization scales with the tenant's vector data, so it must
+%  not hold pod readiness: document serving does not need the engine.
+%  Search and indexing requests still wait through embedded_await_engine/2,
+%  and boot still aborts when init fails.
+plugins:background_readiness_component(vectorlink) :-
     config:indexer_backend(vectorlink).
 
 %% post_server_startup_hook(+Port) is det.
@@ -1646,11 +1656,22 @@ auto_configure_indexer :-
 plugins:post_delete_db_hook(Organization, DB_Name) :-
     (   vectorlink_endpoint(Endpoint)
     ->  format(atom(Domain), "~w/~w", [Organization, DB_Name]),
-        catch(io_delete_domain(Endpoint, Domain),
-              Delete_Error,
-              format(user_error,
-                     "[ERROR] Failed to delete search domain '~w' from engine: ~q~n",
-                     [Domain, Delete_Error])),
+        % Engine init can outlast the default request wait right after
+        % boot; a domain delete that times out would orphan the search
+        % index, so wait for the engine with a wider window first.
+        readiness:readiness_timeout(Base_Timeout),
+        Engine_Timeout is max(60, Base_Timeout * 10),
+        readiness:await_readiness(vectorlink, Engine_Timeout, 10, Engine_State),
+        (   Engine_State == ready
+        ->  catch(io_delete_domain(Endpoint, Domain),
+                  Delete_Error,
+                  format(user_error,
+                         "[ERROR] Failed to delete search domain '~w' from engine: ~q~n",
+                         [Domain, Delete_Error]))
+        ;   format(user_error,
+                   "[ERROR] Search engine not ready (~w); search index for '~w' was not deleted~n",
+                   [Engine_State, Domain])
+        ),
         % Abort any active indexer tasks for this domain (FFI predicate
         % registered by Rust runtime — guard with current_predicate).
         (   plugin_api:indexer_available
@@ -2940,17 +2961,24 @@ start_push_stub(Port) :-
     retractall(stub_check_response(_, _)),
     retractall(stub_push_response_override(_)),
     assertz(stub_push_call_count(0)),
-    http_handler('/last-indexed', push_stub_last_indexed, []),
-    http_handler('/push', push_stub_push, [methods([post])]),
-    http_handler('/check', push_stub_check, []),
-    http_handler('/domain', push_stub_domain_delete, [methods([delete])]),
-    http_handler('/resolve', push_stub_resolve, [methods([post])]),
-    http_handler('/candidates', push_stub_candidates, [methods([post])]),
-    http_handler('/embeddings', push_stub_embeddings, [methods([get])]),
-    http_server(http_dispatch, [port(Port), workers(1)]).
+    % The stub server starts once per process and is reused across tests:
+    % see stop_push_stub/1 for why it is never stopped.
+    (   catch(http_workers(Port, _), _, fail)
+    ->  true
+    ;   http_handler('/last-indexed', push_stub_last_indexed, []),
+        http_handler('/push', push_stub_push, [methods([post])]),
+        http_handler('/check', push_stub_check, []),
+        http_handler('/domain', push_stub_domain_delete, [methods([delete])]),
+        http_handler('/resolve', push_stub_resolve, [methods([post])]),
+        http_handler('/candidates', push_stub_candidates, [methods([post])]),
+        http_handler('/embeddings', push_stub_embeddings, [methods([get])]),
+        http_server(http_dispatch, [port(Port), workers(1)])
+    ).
 
-stop_push_stub(Port) :-
-    http_stop_server(Port, []),
+stop_push_stub(_Port) :-
+    % http_stop_server/2 can hang the SWI-Prolog 10.0.x accept thread when
+    % the stop signal races connection handling; the stub is reused across
+    % tests and process exit reclaims it, so it is never stopped here.
     retractall(stub_received(_, _)),
     retractall(stub_last_indexed_response(_)),
     retractall(stub_push_call_count(_)),
