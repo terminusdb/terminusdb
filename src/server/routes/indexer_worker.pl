@@ -162,6 +162,10 @@ parse_query(QueryString, BranchName, CommitId, Mode) :-
     ).
 
 :- dynamic indexer_branch_history_cache/6.
+% indexer_branch_history_touch(Path, Time) — last cache use; drives the idle-TTL sweep.
+% indexer_branch_history_last_sweep/1 rate-limits the sweep itself.
+:- dynamic indexer_branch_history_touch/2.
+:- dynamic indexer_branch_history_last_sweep/1.
 :- multifile plugins:post_delete_db_hook/2.
 
 first_commit_cached(Path, BranchName, FirstCommitId) :-
@@ -182,6 +186,7 @@ indexer_next_commit_cached(Path, BranchName, CommitIdRaw, NextCommit) :-
 
 branch_history_for_indexer(Path, BranchName, HeadId, FirstId, Count, NextMap) :-
     text_to_string(Path, PathKey),
+    maybe_sweep_indexer_branch_history_cache,
     resolve_absolute_string_descriptor(PathKey, Descriptor),
     branch_descriptor{branch_name: BranchName} :< Descriptor,
     get_dict(repository_descriptor, Descriptor, Repository_Descriptor),
@@ -190,7 +195,7 @@ branch_history_for_indexer(Path, BranchName, HeadId, FirstId, Count, NextMap) :-
     text_to_string(HeadIdAny, HeadId),
     (   indexer_branch_history_cache(PathKey, CachedHeadId, _CachedHeadUri, FirstId, Count, NextMap),
         CachedHeadId == HeadId
-    ->  true
+    ->  touch_indexer_branch_history(PathKey)
     ;   (   indexer_branch_history_cache(PathKey, CachedHeadId, CachedHeadUri, OldFirstId, OldCount, OldMap),
             append_branch_history(Repository_Descriptor, HeadCommitUri, CachedHeadUri, CachedHeadId,
                                   OldFirstId, OldCount, OldMap, FirstId, Count, NextMap)
@@ -236,7 +241,59 @@ extend_next_map(Previous, [Commit|Rest], Map0, Map) :-
 
 store_branch_history(Path, HeadId, HeadUri, FirstId, Count, NextMap) :-
     retractall(indexer_branch_history_cache(Path, _, _, _, _, _)),
-    asserta(indexer_branch_history_cache(Path, HeadId, HeadUri, FirstId, Count, NextMap)).
+    asserta(indexer_branch_history_cache(Path, HeadId, HeadUri, FirstId, Count, NextMap)),
+    touch_indexer_branch_history(Path).
+
+indexer_branch_history_ttl(Secs) :-
+    (   getenv('TERMINUSDB_REGISTRY_TTL', V),
+        atom_number(V, N)
+    ->  Secs = N
+    ;   Secs = 600
+    ).
+
+touch_indexer_branch_history(Path) :-
+    get_time(Now),
+    retractall(indexer_branch_history_touch(Path, _)),
+    assertz(indexer_branch_history_touch(Path, Now)).
+
+maybe_sweep_indexer_branch_history_cache :-
+    get_time(Now),
+    (   indexer_branch_history_last_sweep(Last),
+        Now - Last < 60
+    ->  true
+    ;   retractall(indexer_branch_history_last_sweep(_)),
+        assertz(indexer_branch_history_last_sweep(Now)),
+        sweep_indexer_branch_history_cache_at(Now)
+    ).
+
+sweep_indexer_branch_history_cache :-
+    get_time(Now),
+    sweep_indexer_branch_history_cache_at(Now).
+
+sweep_indexer_branch_history_cache_at(Now) :-
+    indexer_branch_history_ttl(TTL),
+    forall(
+        (   indexer_branch_history_cache(Path, _, _, _, _, _),
+            indexer_branch_history_expired(Path, Now, TTL)
+        ),
+        expire_indexer_branch_history(Path)
+    ),
+    forall(
+        (   indexer_branch_history_touch(Path, _),
+            \+ indexer_branch_history_cache(Path, _, _, _, _, _)
+        ),
+        retractall(indexer_branch_history_touch(Path, _))
+    ).
+
+indexer_branch_history_expired(Path, Now, TTL) :-
+    (   indexer_branch_history_touch(Path, Touched)
+    ->  Now - Touched > TTL
+    ;   true  % untracked entry — treat as stale
+    ).
+
+expire_indexer_branch_history(Path) :-
+    retractall(indexer_branch_history_cache(Path, _, _, _, _, _)),
+    retractall(indexer_branch_history_touch(Path, _)).
 
 plugins:post_delete_db_hook(Organization, DB_Name) :-
     atomic_list_concat([Organization, '/', DB_Name, '/'], '', PrefixAtom),
@@ -246,7 +303,7 @@ plugins:post_delete_db_hook(Organization, DB_Name) :-
                 sub_string(Path, 0, _, _, Prefix)),
             Paths),
     forall(member(Path, Paths),
-           retractall(indexer_branch_history_cache(Path, _, _, _, _, _))).
+           expire_indexer_branch_history(Path)).
 
 %% commit_count_for_branch(+Path, +BranchName, -Count) is semidet.
 %
@@ -368,5 +425,42 @@ test("store_indices_for_branch returns false for a database without store_indice
        true(StoreIndices == false)
      ]) :-
     store_indices_for_branch("admin/embeddb/local/branch/main", "main", StoreIndices).
+
+backdate_indexer_branch_history_touch(Path, Seconds) :-
+    get_time(Now),
+    Past is Now - Seconds,
+    retractall(indexer_worker:indexer_branch_history_touch(Path, _)),
+    assertz(indexer_worker:indexer_branch_history_touch(Path, Past)).
+
+test(sweep_expires_only_idle_indexer_branch_histories,
+     [cleanup((expire_indexer_branch_history("admin/sweepdb/local/branch/stale"),
+               expire_indexer_branch_history("admin/sweepdb/local/branch/fresh")))]) :-
+    Stale = "admin/sweepdb/local/branch/stale",
+    Fresh = "admin/sweepdb/local/branch/fresh",
+    empty_assoc(Map),
+    store_branch_history(Stale, "stale-head", 'stale-uri', "stale-first", 1, Map),
+    store_branch_history(Fresh, "fresh-head", 'fresh-uri', "fresh-first", 1, Map),
+    backdate_indexer_branch_history_touch(Stale, 10_000),
+    sweep_indexer_branch_history_cache,
+    assertion(\+ indexer_worker:indexer_branch_history_cache(Stale, _, _, _, _, _)),
+    assertion(\+ indexer_worker:indexer_branch_history_touch(Stale, _)),
+    assertion(indexer_worker:indexer_branch_history_cache(Fresh, "fresh-head", _, "fresh-first", 1, _)),
+    assertion(indexer_worker:indexer_branch_history_touch(Fresh, _)).
+
+test("commit_count_cached refreshes branch history touch",
+     [ setup((setup_temp_store(State),
+              create_db_without_schema("admin", "cachetouchdb")
+             )),
+       cleanup((expire_indexer_branch_history("admin/cachetouchdb/local/branch/main"),
+                teardown_temp_store(State))),
+       true(Count == 1)
+     ]) :-
+    Path = "admin/cachetouchdb/local/branch/main",
+    commit_count_cached(Path, "main", Count),
+    backdate_indexer_branch_history_touch(Path, 10_000),
+    commit_count_cached(Path, "main", _),
+    indexer_worker:indexer_branch_history_touch(Path, Touched),
+    get_time(Now),
+    assertion(Now - Touched < 60).
 
 :- end_tests(indexer_worker_tests).
