@@ -273,22 +273,10 @@ sweep_indexer_branch_history_cache :-
 sweep_indexer_branch_history_cache_at(Now) :-
     indexer_branch_history_ttl(TTL),
     forall(
-        (   indexer_branch_history_cache(Path, _, _, _, _, _),
-            indexer_branch_history_expired(Path, Now, TTL)
+        (   indexer_branch_history_touch(Path, Touched),
+            Now - Touched > TTL
         ),
         expire_indexer_branch_history(Path)
-    ),
-    forall(
-        (   indexer_branch_history_touch(Path, _),
-            \+ indexer_branch_history_cache(Path, _, _, _, _, _)
-        ),
-        retractall(indexer_branch_history_touch(Path, _))
-    ).
-
-indexer_branch_history_expired(Path, Now, TTL) :-
-    (   indexer_branch_history_touch(Path, Touched)
-    ->  Now - Touched > TTL
-    ;   true  % untracked entry — treat as stale
     ).
 
 expire_indexer_branch_history(Path) :-
