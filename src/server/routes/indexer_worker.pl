@@ -225,13 +225,13 @@ collect_new_commits(Repository_Descriptor, Uri, OldHeadUri, [Id|Rest]) :-
     collect_new_commits(Repository_Descriptor, ParentUri, OldHeadUri, Rest).
 
 history_next_map([Before, After|Rest], Map0, Map) :-
-    put_assoc(Before, After, Map0, Map1),
+    put_assoc(Before, Map0, After, Map1),
     history_next_map([After|Rest], Map1, Map).
 history_next_map(_, Map, Map).
 
 extend_next_map(_, [], Map, Map).
 extend_next_map(Previous, [Commit|Rest], Map0, Map) :-
-    put_assoc(Previous, Commit, Map0, Map1),
+    put_assoc(Previous, Map0, Commit, Map1),
     extend_next_map(Commit, Rest, Map1, Map).
 
 store_branch_history(Path, HeadId, HeadUri, FirstId, Count, NextMap) :-
