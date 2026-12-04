@@ -2025,11 +2025,71 @@ async fn get_last_indexed(
     Ok(commit.unwrap_or("").to_string())
 }
 
+/// True when the NDJSON line is an Error op that is not a proven content
+/// failure. A missing or unrecognised kind defaults to retryable: when in
+/// doubt, abort and let the commit be retried rather than silently dropped.
+fn error_op_needs_abort(line: &[u8]) -> bool {
+    const ERROR_OP_MARKER: &[u8] = b"\"op\":\"Error\"";
+    if !line
+        .windows(ERROR_OP_MARKER.len())
+        .any(|w| w == ERROR_OP_MARKER)
+    {
+        return false;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else {
+        return false;
+    };
+    v.get("op").and_then(|o| o.as_str()) == Some("Error")
+        && v.get("kind").and_then(|k| k.as_str()) != Some("content")
+}
+
+/// Scans outgoing NDJSON for Error ops that are not proven content failures.
+/// Content errors are permanent for the document version: the engine tags
+/// them as skips and advances, so aborting the push would discard the whole
+/// commit untagged while the indexer still advances past it.
+struct ErrorOpScanner {
+    line_buf: Vec<u8>,
+    abort_needed: bool,
+}
+
+impl ErrorOpScanner {
+    fn new() -> Self {
+        Self {
+            line_buf: Vec::new(),
+            abort_needed: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if self.abort_needed {
+            return;
+        }
+        self.line_buf.extend_from_slice(bytes);
+        let mut start = 0;
+        while let Some(rel) = self.line_buf[start..].iter().position(|&b| b == b'\n') {
+            let end = start + rel;
+            if error_op_needs_abort(&self.line_buf[start..end]) {
+                self.abort_needed = true;
+                break;
+            }
+            start = end + 1;
+        }
+        self.line_buf.drain(..start);
+    }
+
+    fn finish(&mut self) {
+        if !self.abort_needed && !self.line_buf.is_empty() {
+            self.abort_needed = error_op_needs_abort(&self.line_buf);
+            self.line_buf.clear();
+        }
+    }
+}
+
 /// POST NDJSON stream to vectorlink /push.
 ///
 /// Takes leftover bytes (from CGI header reading) and the pipe receiver,
 /// and streams all remaining bytes as the request body.
-/// Detects error markers and appends Abort if found.
+/// Appends Abort only when a non-content Error op was seen.
 ///
 /// Returns Ok(()) on success (2xx or 409), Err on failure.
 async fn post_push_stream(
@@ -2076,9 +2136,8 @@ async fn post_push_stream(
         )
     };
 
-    // Check leftover for error markers.
-    let leftover_str = String::from_utf8_lossy(&leftover);
-    let mut error_detected = leftover_str.contains("\"op\":\"Error\"");
+    let mut error_scanner = ErrorOpScanner::new();
+    error_scanner.push(&leftover);
 
     // Build a stream from the leftover bytes + pipe data.
     let (body_tx, body_rx) = mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(1024);
@@ -2108,8 +2167,9 @@ async fn post_push_stream(
                 read_result = receiver.read(&mut buf) => {
                     match read_result {
                         Ok(0) => {
-                            // EOF — if error was detected, send abort.
-                            if error_detected {
+                            // EOF — if a non-content error was detected, send abort.
+                            error_scanner.finish();
+                            if error_scanner.abort_needed {
                                 let abort = axum::body::Bytes::from(
                                     b"{\"op\":\"Abort\"}\n".to_vec()
                                 );
@@ -2118,13 +2178,9 @@ async fn post_push_stream(
                             break;
                         }
                         Ok(n) => {
-                            // Check for error markers in the new data.
-                            let chunk_str = String::from_utf8_lossy(&buf[..n]);
-                            if chunk_str.contains("\"op\":\"Error\"") {
-                                error_detected = true;
-                            }
+                            error_scanner.push(&buf[..n]);
                             // Count NDJSON lines as documents sent (pipe throughput).
-                            let newlines = chunk_str.bytes().filter(|&b| b == b'\n').count();
+                            let newlines = buf[..n].iter().filter(|&&b| b == b'\n').count();
                             progress_clone.increment_documents_sent(newlines as u64);
                             total_bytes_sent += n;
                             total_lines_sent += newlines;
@@ -2134,7 +2190,8 @@ async fn post_push_stream(
                         }
                         Err(_) => {
                             // Pipe read error — send abort if we can.
-                            if error_detected {
+                            error_scanner.finish();
+                            if error_scanner.abort_needed {
                                 let abort = axum::body::Bytes::from(
                                     b"{\"op\":\"Abort\"}\n".to_vec()
                                 );
@@ -2147,8 +2204,8 @@ async fn post_push_stream(
             }
         }
         crate::log::log_info(format!(
-            "[indexer] pipe reader done: total_bytes_sent={}, total_lines_sent={}, error_detected={}",
-            total_bytes_sent, total_lines_sent, error_detected
+            "[indexer] pipe reader done: total_bytes_sent={}, total_lines_sent={}, abort_needed={}",
+            total_bytes_sent, total_lines_sent, error_scanner.abort_needed
         ));
         drop(body_tx);
     });
@@ -2595,6 +2652,46 @@ mod tests {
             registry.get_transport().is_err(),
             "transport should be unset"
         );
+    }
+
+    #[test]
+    fn test_error_op_scanner_content_errors_do_not_abort() {
+        let mut scanner = ErrorOpScanner::new();
+        scanner.push(b"{\"kind\":\"content\",\"message\":\"bad template\",\"op\":\"Error\"}\n");
+        scanner.push(b"{\"id\":\"Doc/1\",\"op\":\"Inserted\",\"string\":\"text\"}\n");
+        scanner.finish();
+        assert!(!scanner.abort_needed);
+    }
+
+    #[test]
+    fn test_error_op_scanner_retryable_and_unknown_errors_abort() {
+        for line in [
+            "{\"kind\":\"retryable\",\"message\":\"provider 500\",\"op\":\"Error\"}",
+            "{\"message\":\"legacy error without kind\",\"op\":\"Error\"}",
+            "{\"kind\":\"bogus\",\"message\":\"unknown kind\",\"op\":\"Error\"}",
+        ] {
+            let mut scanner = ErrorOpScanner::new();
+            scanner.push(format!("{}\n", line).as_bytes());
+            scanner.finish();
+            assert!(scanner.abort_needed, "line must abort: {}", line);
+        }
+    }
+
+    #[test]
+    fn test_error_op_scanner_handles_split_lines_and_decoy_text() {
+        let mut scanner = ErrorOpScanner::new();
+        let error_line = "{\"kind\":\"retryable\",\"message\":\"boom\",\"op\":\"Error\"}\n";
+        let (head, tail) = error_line.split_at(error_line.len() / 2);
+        scanner.push(head.as_bytes());
+        assert!(!scanner.abort_needed, "incomplete line must not abort yet");
+        scanner.push(tail.as_bytes());
+        assert!(scanner.abort_needed);
+
+        // An Inserted op whose text mentions an Error op is not an error.
+        let mut decoy = ErrorOpScanner::new();
+        decoy.push(b"{\"id\":\"Doc/1\",\"op\":\"Inserted\",\"string\":\"see {\\\"op\\\":\\\"Error\\\"} here\"}\n");
+        decoy.finish();
+        assert!(!decoy.abort_needed);
     }
 
     #[test]
