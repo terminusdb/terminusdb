@@ -18,7 +18,8 @@
               schema_store_clustering_for_path/2,
               schema_store_indices/2,
               schema_store_indices_for_descriptor/2,
-              schema_store_indices_for_path/2
+              schema_store_indices_for_path/2,
+              indexer_error_kind/2
           ]).
 
 :- use_module(core(document/history),[commits_changed_id/5]).
@@ -650,13 +651,43 @@ indexer_process_commit(Path, _BranchName, CommitIdRaw, Stream) :-
         Error,
         (   with_output_to(atom(Error_Atom),
                 write_term(Error, [quoted(false)])),
-            Error_Json = json{op:"Error", message:Error_Atom},
-            json_write_dict(Stream, Error_Json, []),
+            indexer_error_kind(Error, Kind),
+            Error_Json = json{op:"Error", kind:Kind, message:Error_Atom},
+            json_write_dict(Stream, Error_Json, [width(0)]),
             nl(Stream),
             flush_output(Stream),
             fail
         )
     ).
+
+%% indexer_error_kind(+Error, -Kind) is det.
+%
+%  Classifies a commit-processing failure for the NDJSON Error op.
+%  Embedding content failures (query, template or render) are permanent
+%  for this commit's document versions; every other failure — including
+%  unknown ones — is retryable, so a stuck branch is retried rather than
+%  silently skipped.
+indexer_error_kind(error(Formal, _), Kind) :- !,
+    indexer_formal_kind(Formal, Kind).
+indexer_error_kind(error(Formal), Kind) :- !,
+    indexer_formal_kind(Formal, Kind).
+indexer_error_kind(_, retryable).
+
+indexer_formal_kind(Formal, content) :-
+    (   atom(Formal)
+    ->  Name = Formal
+    ;   compound(Formal),
+        Formal =.. [Name|_]
+    ),
+    memberchk(Name, [embedding_query_parsing_failed,
+                     embedding_query_validation_failed,
+                     no_embedding_query_for_type,
+                     graphql_error_for_embedding,
+                     no_result_for_embedding,
+                     handlebars_render_error_for_embedding,
+                     handlebars_template_error]),
+    !.
+indexer_formal_kind(_, retryable).
 
 %% commit_parent(+Descriptor, +CommitId, -Maybe_Previous) is det.
 %
@@ -1483,7 +1514,12 @@ head_commit_string(DbPath, CommitStr) :-
 collect_commit_ops(DbPath, CommitId, Ops) :-
     atomic_list_concat([DbPath, "local/branch/main"], '/', BranchPath),
     tmp_file_stream(text, TmpFile, WriteStream),
-    indexer_process_commit(BranchPath, "main", CommitId, WriteStream),
+    % A commit-level failure writes an Error op and then fails the
+    % predicate — the ops already on the stream are still the result.
+    (   indexer_process_commit(BranchPath, "main", CommitId, WriteStream)
+    ->  true
+    ;   true
+    ),
     close(WriteStream),
     open(TmpFile, read, RS),
     read_ndjson_dicts(RS, Ops),
@@ -1587,6 +1623,46 @@ test(identical_schema_recommit_emits_no_ops,
     collect_commit_ops("admin/samedb", CommitId, Ops),
     assertion(Ops == []),
     count_parity("admin/samedb", CommitId, Ops).
+
+test(indexer_error_kind_content_for_embedding_errors, []) :-
+    indexer_error_kind(error(handlebars_template_error("msg", 1, 2)), content),
+    indexer_error_kind(error(embedding_query_parsing_failed("T", "e"), _), content),
+    indexer_error_kind(error(embedding_query_validation_failed("T", "e"), _), content),
+    indexer_error_kind(error(no_embedding_query_for_type("T"), _), content),
+    indexer_error_kind(error(graphql_error_for_embedding("T", "i", "e"), _), content),
+    indexer_error_kind(error(no_result_for_embedding("T", "i"), _), content),
+    indexer_error_kind(error(handlebars_render_error_for_embedding("T", "i", "m", 1, 2), _), content).
+
+test(indexer_error_kind_retryable_for_unknown_errors, []) :-
+    indexer_error_kind(error(some_unknown_error(foo), _), retryable),
+    indexer_error_kind(error(resource_error(unexpected), _), retryable),
+    indexer_error_kind(not_an_error_term, retryable).
+
+test(invalid_embedding_template_emits_content_error_op,
+     [setup((setup_temp_store(State),
+             create_db_without_schema("admin", "badtpl"))),
+      cleanup(teardown_temp_store(State))
+     ]) :-
+    open_descriptor(system_descriptor{}, System),
+    super_user_authority(Auth),
+    embedding_meta('query($id: ID){ Article(id: $id) { title body } }',
+                   'OK {{title}}', Meta1),
+    article_schema(Meta1, Schema1),
+    insert_schema_json(System, Auth, "admin/badtpl", Schema1),
+    three_articles(System, Auth, "admin/badtpl"),
+    %% Schema v2: the template has a syntax error — permanent for every
+    %% document version of this commit, so the commit-level Error op must
+    %% be classified content and the commit must not block the branch.
+    embedding_meta('query($id: ID){ Article(id: $id) { title body } }',
+                   '{{title', Meta2),
+    article_schema(Meta2, Schema2),
+    insert_schema_json(System, Auth, "admin/badtpl", Schema2),
+    head_commit_string("admin/badtpl", CommitId),
+    collect_commit_ops("admin/badtpl", CommitId, Ops),
+    Ops = [Op],
+    assertion(get_dict(op, Op, "Error")),
+    assertion(get_dict(kind, Op, "content")),
+    assertion(get_dict(message, Op, _)).
 
 test(unrelated_schema_property_change_emits_no_refresh,
      [setup((setup_temp_store(State),

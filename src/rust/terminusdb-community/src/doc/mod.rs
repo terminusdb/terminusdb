@@ -73,7 +73,7 @@ impl<L: Layer + Clone> DocumentContext<L> {
         let mut subtypes: HashMap<String, HashSet<u64>>;
         let mut document_types: HashSet<u64>;
         let unfoldables: HashSet<u64>;
-        let shared_types: HashSet<u64>;
+        let mut shared_types: HashSet<u64>;
         let mut unfold_pairs: HashSet<(u64, u64)>;
         let mut enums: HashMap<u64, String>;
         let mut set_pairs: HashSet<(u64, u64)>;
@@ -172,6 +172,11 @@ impl<L: Layer + Clone> DocumentContext<L> {
                     value_hashes.insert(type_id);
                 }
             }
+
+            // A ValueHash subdocument shares one node per content across parents,
+            // so the orphan cascade reference-counts it like @shared — minus
+            // top-level ValueHash documents, which are user-managed roots.
+            shared_types.extend(value_hashes.difference(&document_types).copied());
 
             if let Some(sys_json_document_type_id) = sys.json_document() {
                 document_types.insert(sys_json_document_type_id);
@@ -1028,6 +1033,97 @@ fn print_document<C: QueryableContextType>(
     Ok(())
 }
 
+fn parallel_document_threshold() -> usize {
+    rayon::current_num_threads() * 4
+}
+
+fn print_documents_parallel<C, I, K, F>(
+    context: &Context<C>,
+    stream: &mut WritablePrologStream,
+    documents: I,
+    materialize: F,
+    as_list: bool,
+    minimize: bool,
+) -> PrologResult<()>
+where
+    C: QueryableContextType,
+    I: Iterator<Item = K> + Send + 'static,
+    K: Send + 'static,
+    F: Fn(K) -> Result<Option<Map<String, Value>>, DocRetrievalError> + Send + Sync + 'static,
+{
+    let mut started = false;
+    let threshold = parallel_document_threshold();
+    let mut documents = documents;
+    let probe: Vec<K> = documents.by_ref().take(threshold + 1).collect();
+    let parallel = probe.len() > threshold;
+    let documents = probe.into_iter().chain(documents);
+
+    if !parallel {
+        for document in documents {
+            let map = context
+                .try_or_die(materialize(document))?
+                .expect("expected document lookup to succeed");
+            print_document(context, stream, map, as_list, minimize, &mut started)?;
+        }
+        return Ok(());
+    }
+
+    // A process-wide pool lets one slow consumer occupy every rayon worker.
+    let pool = context.try_or_die_generic(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(rayon::current_num_threads())
+            .build(),
+    )?;
+    let channel_size = pool.current_num_threads() * 2;
+    let (sender, receiver) = mpsc::sync_channel(channel_size);
+
+    pool.spawn(move || {
+        let _result = documents.enumerate().par_bridge().try_for_each_with(
+            sender,
+            |sender, (ix, document)| {
+                let map = materialize(document);
+                sender.send((ix, map)) // failure will kill the task
+            },
+        );
+    });
+
+    let mut result = BinaryHeap::new();
+    let mut cur = 0;
+    while let Ok((ix, map)) = receiver.recv() {
+        let map = context
+            .try_or_die(map)?
+            .expect("expected document lookup to succeed");
+        if ix == cur {
+            print_document(context, stream, map, as_list, minimize, &mut started)?;
+
+            cur += 1;
+            while result
+                .peek()
+                .map(|HeapEntry { index, .. }| index == &cur)
+                .unwrap_or(false)
+            {
+                let HeapEntry {
+                    index: _index,
+                    value,
+                } = result.pop().unwrap();
+
+                print_document(context, stream, value, as_list, minimize, &mut started)?;
+
+                cur += 1;
+            }
+        } else {
+            result.push(HeapEntry {
+                index: ix,
+                value: map,
+            });
+        }
+    }
+
+    assert!(result.is_empty());
+
+    Ok(())
+}
+
 fn print_documents_of_types<
     'a,
     C: QueryableContextType,
@@ -1097,73 +1193,25 @@ fn par_print_documents_of_types<C: QueryableContextType, L: Layer + Clone + 'sta
     let count: Option<u64> = attempt_opt(count_term.get())?;
     let as_list: bool = as_list_term.get_ex()?;
 
-    let channel_size = rayon::current_num_threads() * 2;
-    let (sender, receiver) = mpsc::sync_channel(channel_size);
-
-    // cloning here cause we need to use the doc context from two places.
-    // Since we are dealing with an arc, the clone is cheap.
-    let doc_context: Arc<_> = doc_context.clone();
-    let doc_context2: Arc<_> = doc_context.clone();
-
     let rdf_type_id = doc_context.rdf.type_();
-    let iter = types
+    let doc_context_iter: Arc<_> = doc_context.clone();
+    let documents = types
         .into_iter()
-        .flat_map(move |typ| doc_context.layer().triples_o(typ))
+        .flat_map(move |typ| doc_context_iter.layer().triples_o(typ))
         .filter(move |t| Some(t.predicate) == rdf_type_id)
-        .skip(skip as usize);
-    let iter = if let Some(count) = count {
-        itertools::Either::Left(iter.take(count as usize))
-    } else {
-        itertools::Either::Right(iter)
-    };
+        .skip(skip as usize)
+        .take(count.map(|c| c as usize).unwrap_or(usize::MAX))
+        .map(|t| t.subject);
 
-    rayon::spawn(move || {
-        let _result = iter
-            .enumerate()
-            .par_bridge()
-            .try_for_each_with(sender, |sender, (ix, t)| {
-                let map = doc_context2.get_id_document(t.subject, compress, unfold);
-                sender.send((ix, map)) // failure will kill the task
-            });
-    });
-
-    let mut started = false;
-
-    let mut result = BinaryHeap::new();
-    let mut cur = 0;
-    while let Ok((ix, map)) = receiver.recv() {
-        let map = context
-            .try_or_die(map)?
-            .expect("expected parallel document lookup by type to succeed as ids were prefetched");
-        if ix == cur {
-            print_document(context, &mut stream, map, as_list, minimize, &mut started)?;
-
-            cur += 1;
-            while result
-                .peek()
-                .map(|HeapEntry { index, .. }| index == &cur)
-                .unwrap_or(false)
-            {
-                let HeapEntry {
-                    index: _index,
-                    value,
-                } = result.pop().unwrap();
-
-                print_document(context, &mut stream, value, as_list, minimize, &mut started)?;
-
-                cur += 1;
-            }
-        } else {
-            result.push(HeapEntry {
-                index: ix,
-                value: map,
-            });
-        }
-    }
-
-    assert!(result.is_empty());
-
-    Ok(())
+    let doc_context: Arc<_> = doc_context.clone();
+    print_documents_parallel(
+        context,
+        &mut stream,
+        documents,
+        move |subject| doc_context.get_id_document(subject, compress, unfold),
+        as_list,
+        minimize,
+    )
 }
 
 fn print_documents_by_id<C: QueryableContextType, L: Layer + Clone + 'static>(
@@ -1223,69 +1271,26 @@ fn par_print_documents_by_id<C: QueryableContextType, L: Layer + Clone + 'static
     let count: Option<u64> = attempt_opt(count_term.get())?;
     let as_list: bool = as_list_term.get_ex()?;
 
-    let channel_size = rayon::current_num_threads() * 2;
-    let (sender, receiver) = mpsc::sync_channel(channel_size);
-
-    let doc_context2 = doc_context.clone();
-    let doc_context3 = doc_context.clone();
     // for the par version, we pre-scan for existence to handle skip and count more efficiently
-    let iris: Vec<String> = context
+    let mut documents: Vec<String> = context
         .term_list_iter(iris_term)
         .map(|iri_term| iri_term.get_ex::<PrologText>().map(|t| t.to_string()))
         .collect::<Result<_, _>>()?;
-    let iter = iris
+    documents.retain(|iri| doc_context.document_exists(iri));
+    let documents = documents
         .into_iter()
-        .filter(move |iri| doc_context3.document_exists(iri))
-        .skip(skip as usize);
-    let iter = match count {
-        Some(count) => itertools::Either::Left(iter.take(count as usize)),
-        None => itertools::Either::Right(iter),
-    };
-    rayon::spawn(move || {
-        let _result =
-            iter.enumerate()
-                .par_bridge()
-                .try_for_each_with(sender, |sender, (ix, iri)| {
-                    let map = doc_context2.get_document(&iri, compress, unfold);
-                    sender.send((ix, map)) // failure will kill the task
-                });
-    });
+        .skip(skip as usize)
+        .take(count.map(|c| c as usize).unwrap_or(usize::MAX));
 
-    let mut started = false;
-    let mut result = BinaryHeap::new();
-    let mut cur = 0;
-    while let Ok((ix, map)) = receiver.recv() {
-        let map = context
-            .try_or_die(map)?
-            .expect("expected document to exist");
-        if ix == cur {
-            print_document(context, &mut stream, map, as_list, minimize, &mut started)?;
-
-            cur += 1;
-            while result
-                .peek()
-                .map(|HeapEntry { index, .. }| index == &cur)
-                .unwrap_or(false)
-            {
-                let HeapEntry {
-                    index: _index,
-                    value,
-                } = result.pop().unwrap();
-
-                print_document(context, &mut stream, value, as_list, minimize, &mut started)?;
-
-                cur += 1;
-            }
-        } else {
-            result.push(HeapEntry {
-                index: ix,
-                value: map,
-            });
-        }
-    }
-
-    assert!(result.is_empty());
-    Ok(())
+    let doc_context: Arc<_> = doc_context.clone();
+    print_documents_parallel(
+        context,
+        &mut stream,
+        documents,
+        move |iri| doc_context.get_document(&iri, compress, unfold),
+        as_list,
+        minimize,
+    )
 }
 
 /// Whether `subject` carries an rdf:type edge to any of `allowed_types`.
@@ -1683,7 +1688,6 @@ predicates! {
         let skip: u64 = skip_term.get_ex()?;
         let count: Option<u64> = attempt_opt(count_term.get())?;
         let as_list: bool = as_list_term.get_ex()?;
-        let mut started = false;
 
         let allowed = listing_type_ids(&doc_context, type_name.as_deref().map(|t| t.as_str()), unfold);
         let subjects: Vec<u64> = listing_subjects(&doc_context, &allowed, prefix.as_deref().map(|p| p.as_str()))
@@ -1692,56 +1696,15 @@ predicates! {
             .take(count.map(|c| c as usize).unwrap_or(usize::MAX))
             .collect();
 
-        let channel_size = rayon::current_num_threads() * 2;
-        let (sender, receiver) = mpsc::sync_channel(channel_size);
-
-        let doc_context2: Arc<_> = doc_context.0.clone();
-        rayon::spawn(move || {
-            let _result = subjects
-                .iter()
-                .enumerate()
-                .par_bridge()
-                .try_for_each_with(sender, |sender, (ix, subject)| {
-                    let map = doc_context2.get_id_document(*subject, compress, unfold);
-                    sender.send((ix, map)) // failure will kill the task
-                });
-        });
-
-        let mut result = BinaryHeap::new();
-        let mut cur = 0;
-        while let Ok((ix, map)) = receiver.recv() {
-            let map = context
-                .try_or_die(map)?
-                .expect("expected parallel document lookup by prefix to succeed as ids were prefetched");
-            if ix == cur {
-                print_document(context, &mut stream, map, as_list, minimize, &mut started)?;
-
-                cur += 1;
-                while result
-                    .peek()
-                    .map(|HeapEntry { index, .. }| index == &cur)
-                    .unwrap_or(false)
-                {
-                    let HeapEntry {
-                        index: _index,
-                        value,
-                    } = result.pop().unwrap();
-
-                    print_document(context, &mut stream, value, as_list, minimize, &mut started)?;
-
-                    cur += 1;
-                }
-            } else {
-                result.push(HeapEntry {
-                    index: ix,
-                    value: map,
-                });
-            }
-        }
-
-        assert!(result.is_empty());
-
-        Ok(())
+        let doc_context: Arc<_> = doc_context.0.clone();
+        print_documents_parallel(
+            context,
+            &mut stream,
+            subjects.into_iter(),
+            move |subject| doc_context.get_id_document(subject, compress, unfold),
+            as_list,
+            minimize,
+        )
     }
 
     #[module("$doc")]

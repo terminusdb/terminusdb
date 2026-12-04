@@ -6,6 +6,7 @@
              [indexer_process_commit/4,
               count_indexable_documents/4,
               embedding_type_queries/2,
+              indexer_error_kind/2,
               schema_store_indices_for_descriptor/2,
               schema_store_clustering_for_descriptor/2]).
 :- use_module(core(util)).
@@ -135,8 +136,9 @@ indexer_process_commit_handler(Request, OutStream) :-
         (   with_output_to(atom(Error_Atom),
                 write_term(Error, [quoted(false)])),
             format(user_error, "[ERROR] indexer_worker: indexer_process_commit ERROR for ~w: ~w~n", [CommitToProcess, Error_Atom]),
-            Error_Json = json{op:"Error", message:Error_Atom},
-            json_write_dict(OutStream, Error_Json, []),
+            indexer_error_kind(Error, Kind),
+            Error_Json = json{op:"Error", kind:Kind, message:Error_Atom},
+            json_write_dict(OutStream, Error_Json, [width(0)]),
             nl(OutStream),
             flush_output(OutStream)
         )
