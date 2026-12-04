@@ -2211,7 +2211,7 @@ async fn post_push_stream(
     let mut terminal_status: Option<String> = None;
     let mut terminal_error: Option<String> = None;
     let mut terminal_indexed: u64 = 0;
-    let mut terminal_skipped: Option<(usize, String)> = None;
+    let mut terminal_skipped: Option<(usize, String, bool)> = None;
 
     while let Some(chunk_result) = resp_stream.next().await {
         match chunk_result {
@@ -2263,8 +2263,10 @@ async fn post_push_stream(
                                     // final count from vectorlink.
                                     progress.set_processed_documents(indexed_documents);
                                     terminal_indexed = indexed_documents;
-                                    // SkippedDoc[] — count + first reason, for
-                                    // surfacing a total-skip push as an error.
+                                    // SkippedDoc[] — count + first reason +
+                                    // whether every skip is a proven content
+                                    // failure, for surfacing a systemic
+                                    // all-skip push as an error.
                                     terminal_skipped = json
                                         .get("skipped")
                                         .and_then(|v| v.as_array())
@@ -2275,7 +2277,11 @@ async fn post_push_stream(
                                                 .and_then(|m| m.as_str())
                                                 .unwrap_or("unknown")
                                                 .to_owned();
-                                            (arr.len(), first)
+                                            let all_content = arr.iter().all(|doc| {
+                                                doc.get("kind").and_then(|k| k.as_str())
+                                                    == Some("content")
+                                            });
+                                            (arr.len(), first, all_content)
                                         });
                                     terminal_status = Some("complete".to_owned());
                                 }
@@ -2326,16 +2332,24 @@ async fn post_push_stream(
             // The engine tags the commit even when every streamed doc was
             // skipped (RISK-26: advance catch-up past empty commits). An
             // all-skipped outcome with zero stored documents is not an
-            // empty commit — it is a systemic failure (dead endpoint,
-            // misconfigured provider) that would otherwise surface as a
-            // misleading status=completed with 0 searchable documents.
-            // Skips are failures only — delete ops do not land here.
+            // empty commit when the skips are unclassified or systemic —
+            // a dead endpoint or misconfigured provider would otherwise
+            // surface as a misleading status=completed with 0 searchable
+            // documents. Skips proven to be permanent content failures for
+            // this commit's document versions (bad embedding query,
+            // template or render) are skipped deliberately and must not
+            // block the branch. Skips are failures only — delete ops do
+            // not land here.
             match terminal_skipped {
-                Some((count, reason)) if terminal_indexed == 0 => Err(format!(
-                    "POST /push indexed no documents: all {} sent docs were skipped (first: {})",
-                    count.max(progress.documents_sent.load(Ordering::SeqCst) as usize),
-                    reason
-                )),
+                Some((count, reason, all_content))
+                    if terminal_indexed == 0 && !all_content =>
+                {
+                    Err(format!(
+                        "POST /push indexed no documents: all {} sent docs were skipped (first: {})",
+                        count.max(progress.documents_sent.load(Ordering::SeqCst) as usize),
+                        reason
+                    ))
+                }
                 _ => Ok(()),
             }
         }

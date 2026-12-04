@@ -59,6 +59,18 @@ enum LimitedEmbeddingError {
     },
 }
 
+impl LimitedEmbeddingError {
+    /// Permanent for the document version that produced it (bad embedding
+    /// query, template or render); io failures are server-side and must be
+    /// retried instead of skipped.
+    fn index_error_kind(&self) -> IndexErrorKind {
+        match self {
+            Self::Io(_) => IndexErrorKind::Retryable,
+            _ => IndexErrorKind::Content,
+        }
+    }
+}
+
 impl From<EmbeddingError> for LimitedEmbeddingError {
     fn from(value: EmbeddingError) -> Self {
         match value {
@@ -376,6 +388,13 @@ impl IndexOperationType {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum IndexErrorKind {
+    Content,
+    Retryable,
+}
+
+#[derive(Serialize)]
 struct IndexOperation<'a> {
     id: &'a str,
     op: IndexOperationType,
@@ -383,6 +402,8 @@ struct IndexOperation<'a> {
     string: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<IndexErrorKind>,
 }
 
 predicates! {
@@ -412,6 +433,7 @@ predicates! {
         let embedding_context: Arc<EmbeddingContext> = embedding_context_term.get_ex()?;
         let iri: PrologText = iri_term.get_ex()?;
         let mut message = None;
+        let mut kind = None;
         let string = match op {
             IndexOperationType::Inserted | IndexOperationType::Changed => {
                 match as_prolog_result(embedding_context.embedding_string_for(context, system_term, transaction_term, &*type_name, &*iri))? {
@@ -419,6 +441,7 @@ predicates! {
                     Err(e) => {
                         // janky error handling
                         op = IndexOperationType::Error;
+                        kind = Some(e.index_error_kind());
                         message = Some(format!("Failed to process embedding operation for id {}: {}", &*iri, e));
 
                         None
@@ -438,7 +461,8 @@ predicates! {
             id: &*iri,
             op,
             string,
-            message
+            message,
+            kind,
         };
 
         context.try_or_die_generic(serde_json::to_writer(&mut stream, &result))?;
@@ -484,5 +508,30 @@ mod tests {
         let a = cached_root_node(&types);
         let b = cached_root_node(&types);
         assert!(Rc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn io_errors_are_retryable_and_content_errors_are_content() {
+        let io = LimitedEmbeddingError::Io(std::io::Error::new(std::io::ErrorKind::Other, "boom"));
+        assert!(matches!(io.index_error_kind(), IndexErrorKind::Retryable));
+
+        let graphql = LimitedEmbeddingError::GraphQLError {
+            type_name: "T".to_owned(),
+            iri: "i".to_owned(),
+            error: "e".to_owned(),
+        };
+        assert!(matches!(
+            graphql.index_error_kind(),
+            IndexErrorKind::Content
+        ));
+
+        let render = LimitedEmbeddingError::HandlebarsRenderError {
+            type_name: "T".to_owned(),
+            iri: "i".to_owned(),
+            msg: "m".to_owned(),
+            line: 1,
+            col: 2,
+        };
+        assert!(matches!(render.index_error_kind(), IndexErrorKind::Content));
     }
 }
