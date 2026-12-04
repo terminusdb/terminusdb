@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 # Embedded vectorlink engine, built from git source.
 # shortcut: pinned rev; bump manually when pulling vectorlink updates.
-vectorlink = { git = "https://github.com/terminusdb-org/vectorlink", rev = "8bea6d94c0c7db803d2d1065504e9ac07f0766aa" }
+vectorlink = { git = "https://github.com/terminusdb-org/vectorlink", rev = "001ee54c9c78b126d9fb3ca3f51df463571c79cf" }
 terminusdb-webserver = { path = "../terminusdb-webserver" }
 swipl = { version = "0.3.16", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
