@@ -1,3 +1,41 @@
+# TerminusDB Server 12.1.0 Release Candidate 6
+
+Release Candidate 6 makes rebase conflict handling and many merge behaviors more explicit, it supportes additional content-addressed keys and ownership for shared ValueHashed subdocuments and `sys:JSON`, and improves previously slow document streams from starving ordinary reads, and hardens vectorlink indexing against startup delays, disconnected clients and retryable failures. The changes in behavior are brought in before we release 12.1 to follow semantic versioning.
+
+## New functionality
+* Rebase now accepts `conflict_resolution` with `error`, `ours`, `theirs` and `merge`, including per-document selections in the API and `--conflict-resolution` in the CLI, and reports each resolution it applies [#2698](https://github.com/terminusdb/terminusdb/pull/2698)
+
+## Behavior changes
+* **Rebase no longer unions divergent writes implicitly.** Changed documents merge three-way per replayed commit. A divergence returns Conflict (409) naming the document and path, but not the values, because write access does not imply read access. `merge` unions only divergent Set fields; List, Array and cardinality-one fields still conflict. Delete-versus-edit detection remains outside this resolution pass [#2698](https://github.com/terminusdb/terminusdb/pull/2698)
+* **ValueHash IDs now also handle `sys:JSON` and canonicalize Sets fields.** A `sys:JSON` payload contributes its content-addressed storage node, so different payloads can no longer produce the same ID (which conflicted). Set members hash sorted and deduplicated, while Arrays and Lists remain ordered. IDs generated for new writes of such documents can differ from earlier 12.1 release candidates; existing documents are not rewritten [#2704](https://github.com/terminusdb/terminusdb/pull/2704)
+* **Vectorlink initialization no longer holds readiness probes.** `/api/ok` and `/api/v1/health` can report ready while embedded engine startup cleanup proceeds. Search and indexing requests still wait for the engine, and boot still aborts if initialization fails [#2713](https://github.com/terminusdb/terminusdb/pull/2713)
+
+## Bugfixes
+* Rebase replay ensures application-owned `@id` values recognize embedded JSON, writes raw JSON documents as raw JSON, handles additions to an initially empty Set, and replays schema migrations as raw deltas so each migration still applies against its own schema [#2698](https://github.com/terminusdb/terminusdb/pull/2698)
+* Writing several distinct values to a scalar document field reports the instance-validation cardinality witness (class, predicate and instance) instead of a JSON-list shape error. Optional enum fields are covered, repeated values count once, and type inference prefers a candidate that validates [#2700](https://github.com/terminusdb/terminusdb/pull/2700)
+* Reinserting a ValueHash parent reuses an identical Random-keyed subdocument instead of adding a duplicate to an Optional or Set field. Matching compares canonical content, including typed literals, `sys:JSON` values and captures [#2699](https://github.com/terminusdb/terminusdb/pull/2699)
+* Document API deletes and replacements reference-count shared ValueHash subdocuments: deleting one owner leaves the node for the others, deleting the last owner reclaims it, and deleting every document of a type runs as one ownership cascade [#2699](https://github.com/terminusdb/terminusdb/pull/2699)
+* The triple-level WOQL orphan cascade reference-counts ValueHash subdocuments, so removing the last reference with `DeleteTriple` reclaims the node. Top-level ValueHash documents remain user-managed roots, and nodes already orphaned in existing stores are not retroactively reaped [#2708](https://github.com/terminusdb/terminusdb/pull/2708)
+* A `Hash` key over a `sys:JSON` field uses the payload's content-addressed storage node, so insert returns an ID instead of HTTP 500 [#2706](https://github.com/terminusdb/terminusdb/pull/2706)
+* Search-domain deletion waits for embedded vectorlink engine initialization, scaled by the configured readiness timeout [#2713](https://github.com/terminusdb/terminusdb/pull/2713)
+* The document-stream format hook recognizes rule-bodied preambles and emits HTTP headers before body output; this latent response-framing bug affects enterprise format plugins (RDF/XML, Turtle, JSON-LD with full `@context`), not the community formats [#2707](https://github.com/terminusdb/terminusdb/pull/2707)
+* Indexer workers cache branch history as a successor map, extend it incrementally when HEAD advances, rebuild it after history rewrites, expire idle entries, and use the O(1) parent-pointer path. Steady-state dispatch cost no longer grows with branch age [#2717](https://github.com/terminusdb/terminusdb/pull/2717)
+* A dropped vectorlink `/push` connection cancels the branch pipeline and releases its lock; `/check` reports `client disconnected` [#2719](https://github.com/terminusdb/terminusdb/pull/2719)
+* Large document streams no longer occupy the shared Rayon pool behind a slow client. Small listings print on the current thread, large listings use a request-local pool with unchanged output order, and unrelated document reads continue while a stream is paused [#2721](https://github.com/terminusdb/terminusdb/pull/2721)
+* Indexer push errors carry `kind: content|retryable`, so permanent content failures can be skipped while systemic failures fail the push instead of advancing the index tag. Commit-level errors are compact NDJSON again, unknown error kinds still abort, and `Abort` is appended only for non-content errors [#2720](https://github.com/terminusdb/terminusdb/pull/2720)
+
+## Maintenance
+* Pin macOS CI and build documentation to SWI-Prolog 10.0.2 through a local Homebrew tap, because Homebrew now installs the newly released and so far unsupported swipl 11.x series; native integration tests now run on pushes [#2696](https://github.com/terminusdb/terminusdb/pull/2696)
+* Add `commit_uris_on_branch/4`, which filters indexed document-history candidates to commits ancestral to the requested branch without opening commit layers [#2697](https://github.com/terminusdb/terminusdb/pull/2697)
+* Document the Linux/WSL Rust build prerequisites and the pinned Ubuntu SWI-Prolog 10.0.2 installation, restore the prior enterprise flag in the XSD version test, and drop unused Rust dependencies [#2707](https://github.com/terminusdb/terminusdb/pull/2707)
+* Keep the vectorlink push stub server alive for the life of the unit-test process and reset only its state, avoiding the SWI-Prolog 10.0.x `http_stop_server/2` accept-thread hang [#2716](https://github.com/terminusdb/terminusdb/pull/2716)
+* Add the LFX Insights health score badge to the README [#2711](https://github.com/terminusdb/terminusdb/pull/2711)
+* Update the generated man page [#2701](https://github.com/terminusdb/terminusdb/pull/2701) [#2714](https://github.com/terminusdb/terminusdb/pull/2714)
+* Bump the test harness dependencies cross-spawn to 7.1.2, minimatch to 11.0.10 and glob to 14.0.7 [#2715](https://github.com/terminusdb/terminusdb/pull/2715) [#2710](https://github.com/terminusdb/terminusdb/pull/2710) [#2709](https://github.com/terminusdb/terminusdb/pull/2709)
+
+**Full Changelog**: https://github.com/terminusdb/terminusdb/compare/v12.1.0-rc5...v12.1.0-rc6
+
+
 # TerminusDB Server 12.1.0 Release Candidate 5
 
 Release Candidate 5 carries List and Array collections through rebase, apply and squash merges, makes List properties optional unless marked `@mandatory`, and clears three liveness faults in the indexer and the background database loader.
