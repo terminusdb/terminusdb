@@ -7,12 +7,13 @@
 
 ---
 
+[![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=terminusdb-terminusdb)](https://insights.linuxfoundation.org/project/terminusdb-terminusdb)
+
 [![Native Build](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml/badge.svg?branch=main&event=push)](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml)
 [![Docker Build](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml/badge.svg?branch=main)](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml)
 
 [![Issues](https://img.shields.io/github/issues/terminusdb/terminusdb)](https://github.com/terminusdb/terminusdb/issues)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=terminusdb-terminusdb)](https://insights.linuxfoundation.org/project/terminusdb-terminusdb)
 
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
@@ -28,11 +29,13 @@ TerminusDB allows you to link JSON and JSON-LD documents in a semantic knowledge
 - **Time-Travel Queries**: Query any state of the database at any historical commit
 - **Document + Knowledge Graph**: Link JSON documents in a knowledge graph using JSON-LD
 - **Multimodal**: Support for REST API, GraphQL, WOQL and using RDF semantics
-- **Goal seeking**: Built in unification, path queries, and a datalog logic engine
+- **Goal seeking datalog**: Built in unification, path queries, and a datalog logic engine
 
 ### Join the community
 
-If TerminusDB looks useful to you, please **star the repo** ⭐ so you can find it again. Questions or ideas? Talk with us and other graph builders on **[Discord](https://discord.gg/yTJKAma)**.
+If TerminusDB looks useful to you, please **star the repo** ⭐ to support us and easily come back.
+
+Questions or ideas? Talk with us and other graph builders on **[Discord](https://discord.gg/yTJKAma)**.
 
 ## Getting Started
 
