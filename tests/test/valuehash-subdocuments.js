@@ -129,6 +129,28 @@ describe('valuehash-subdocuments', function () {
       expect(result.body[0].sub.arr).to.deep.equal([['a'], ['b']])
     })
 
+    for (const [datatype, before, after] of [
+      ['xsd:integer', 1, 2],
+      ['xsd:boolean', true, false],
+      ['xsd:date', '2026-01-01', '2026-01-02'],
+      ['xsd:dateTime', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'],
+      ['xsd:double', 1.5, 2.5],
+    ]) {
+      it(`changes an ${datatype} inside a random subdocument during replacement`, async function () {
+        await createSchema([
+          { '@type': 'Class', '@id': 'Reading', '@subdocument': [], '@key': { '@type': 'Random' }, value: datatype },
+          { '@type': 'Class', '@id': 'Sensor', reading: 'Reading' },
+        ])
+        const sensor = (value) => ({ '@id': 'Sensor/one', '@type': 'Sensor', reading: { '@type': 'Reading', value } })
+        await document.insert(agent, { instance: sensor(before) })
+
+        await document.replace(agent, { instance: sensor(after) })
+
+        const result = await document.get(agent, { query: { id: 'Sensor/one' } })
+        expect(result.body.reading.value).to.equal(after)
+      })
+    }
+
     it('does not rewrite a captured random subdocument id during replacement', async function () {
       await createSchema([
         { '@type': 'Class', '@id': 'RCaptureSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
