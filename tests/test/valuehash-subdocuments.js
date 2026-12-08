@@ -97,6 +97,64 @@ describe('valuehash-subdocuments', function () {
       expect(result.body[0].sub[0].x).to.equal('a')
     })
 
+    for (const container of ['List', 'Array']) {
+      it(`does not grow a ${container} of random-keyed subdocuments on an identical repeat insert`, async function () {
+        await createSchema([
+          { '@type': 'Class', '@id': 'RSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+          { '@type': 'Class', '@id': 'VHRContainer', '@key': { '@type': 'ValueHash' }, sub: { '@type': container, '@class': 'RSub' } },
+        ])
+        const instance = { '@type': 'VHRContainer', sub: [{ '@type': 'RSub', x: 'a' }] }
+
+        const firstInsert = await document.insert(agent, { instance })
+        const inserted = await document.get(agent, { query: { type: 'VHRContainer', as_list: true } })
+        const commitsBefore = await documentHistoryLength(agent, dbName, inserted.body[0]['@id'])
+        const secondInsert = await document.insert(agent, { instance })
+        const commitsAfter = await documentHistoryLength(agent, dbName, inserted.body[0]['@id'])
+
+        expect(secondInsert.headers[DATA_VERSION_HEADER]).to.equal(firstInsert.headers[DATA_VERSION_HEADER])
+        expect(commitsAfter).to.equal(commitsBefore)
+        const result = await document.get(agent, { query: { type: 'VHRContainer', as_list: true } })
+        expect(result.body).to.have.lengthOf(1)
+        expect(result.body[0].sub).to.have.lengthOf(1)
+        expect(result.body[0].sub[0].x).to.equal('a')
+      })
+    }
+
+    it('uses an explicitly supplied random subdocument id during replacement', async function () {
+      await createSchema([
+        { '@type': 'Class', '@id': 'RExplicitChild', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+        { '@type': 'Class', '@id': 'LExplicitParent', '@key': { '@type': 'Lexical', '@fields': ['k'] }, k: 'xsd:string', sub: { '@type': 'Optional', '@class': 'RExplicitChild' } },
+      ])
+      const instance = { '@type': 'LExplicitParent', k: 'one', sub: { '@type': 'RExplicitChild', x: 'a' } }
+      await document.insert(agent, { instance })
+      const inserted = await document.get(agent, { query: { id: 'LExplicitParent/one' } })
+      const generatedId = inserted.body.sub['@id']
+      const chosenId = `${generatedId.slice(0, generatedId.lastIndexOf('/') + 1)}chosen`
+
+      await document.replace(agent, { instance: { '@id': 'LExplicitParent/one', ...instance, sub: { '@id': chosenId, '@type': 'RExplicitChild', x: 'a' } } })
+
+      const replaced = await document.get(agent, { query: { id: 'LExplicitParent/one' } })
+      expect(replaced.body.sub['@id']).to.equal(chosenId)
+      expect(await triplesContaining(agent, generatedId)).to.have.lengthOf(0)
+      expect(await triplesContaining(agent, chosenId)).not.to.have.lengthOf(0)
+    })
+
+    it('keeps a round-tripped random subdocument id during replacement', async function () {
+      await createSchema([
+        { '@type': 'Class', '@id': 'RExplicitChild', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+        { '@type': 'Class', '@id': 'LExplicitParent', '@key': { '@type': 'Lexical', '@fields': ['k'] }, k: 'xsd:string', sub: { '@type': 'Optional', '@class': 'RExplicitChild' } },
+      ])
+      const instance = { '@type': 'LExplicitParent', k: 'one', sub: { '@type': 'RExplicitChild', x: 'a' } }
+      await document.insert(agent, { instance })
+      const inserted = await document.get(agent, { query: { id: 'LExplicitParent/one' } })
+      const generatedId = inserted.body.sub['@id']
+
+      await document.replace(agent, { instance: { '@id': 'LExplicitParent/one', ...instance, sub: { '@id': generatedId, '@type': 'RExplicitChild', x: 'a' } } })
+
+      const replaced = await document.get(agent, { query: { id: 'LExplicitParent/one' } })
+      expect(replaced.body.sub['@id']).to.equal(generatedId)
+    })
+
     it('does not collapse genuinely different subdocument content', async function () {
       await createSchema(randomSubSchema)
 
