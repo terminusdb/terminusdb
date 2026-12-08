@@ -3921,6 +3921,7 @@ existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, C
             % Migrations use fresh random ids to repair nonconforming stored ids.
             atom_concat(Path_Base_Ex, _, Existing_Id),
             stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
+            % A bound output would turn differing content into a typecast error.
             canonical_elaborated_content(Transaction, Existing_Elaborated, Canonical)
         ),
         Candidates).
