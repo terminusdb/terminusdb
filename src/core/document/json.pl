@@ -438,12 +438,32 @@ get_path_value(Elaborated,Prefixes,Path,Value) :-
     ).
 get_path_value(Elaborated,Prefixes,[I|Path],Value) :-
     is_list(Elaborated),
-    sort(Elaborated, Sorted),
+    maplist(valuehash_idless_sort_form, Elaborated, Idless),
+    sort(Idless, Sorted),
     !,
     % We must be sorted to ensure stability.
     % NOTE: This probably breaks if there are unbound dictionary tags!
     nth0(I, Sorted, Elt),
     get_path_value(Elt, Prefixes, Path, Value).
+
+valuehash_idless_sort_form(Value, Value) :-
+    is_dict(Value),
+    get_dict('@type', Value, "@id"),
+    !.
+valuehash_idless_sort_form(Value, Idless) :-
+    is_dict(Value),
+    !,
+    dict_pairs(Value, Tag, Pairs),
+    (   select('@id'-_, Pairs, Data_Pairs)
+    ->  true
+    ;   Data_Pairs = Pairs),
+    maplist([Key-Member,Key-Idless_Member]>>valuehash_idless_sort_form(Member, Idless_Member), Data_Pairs, Idless_Pairs),
+    dict_pairs(Idless, Tag, Idless_Pairs).
+valuehash_idless_sort_form(Value, Idless) :-
+    is_list(Value),
+    !,
+    maplist(valuehash_idless_sort_form, Value, Idless).
+valuehash_idless_sort_form(Value, Value).
 
 get_field_values(JSON,DB,Context,Fields,Values) :-
     findall(
@@ -1034,6 +1054,7 @@ json_elaborate(DB,JSON,Captures_In,Elaborated,Ids,Dependencies,SH-ST,Captures_Ou
  *   - dependencies: list of terms that must be ground before insertion
  *   - backlinks: list of backlink triples to insert
  *   - captures_out: final capture association after elaboration
+ *   - explicit_ids: ids that were present in the submission rather than generated
  */
 json_elaborate_with_contract(DB, JSON, Elaborated, Contract) :-
     (   get_dict('@id', JSON, SubmittedId)
@@ -1041,8 +1062,9 @@ json_elaborate_with_contract(DB, JSON, Elaborated, Contract) :-
     ;   SubmittedId = none
     ),
     empty_assoc(Captures_In),
-    json_elaborate(DB, JSON, Captures_In, Elaborated, Id_Pairs, Dependencies,
-                   Backlinks-[], Captures_Out),
+    database_prefixes(DB, Context),
+    json_elaborate(DB, JSON, Context, Captures_In, Elaborated, Id_Pairs, Dependencies,
+                   Backlinks-[], Captures_Out, Explicit_Ids),
     get_dict('@id', Elaborated, GeneratedId),
     Contract = verification_contract{
         submitted_id: SubmittedId,
@@ -1050,11 +1072,15 @@ json_elaborate_with_contract(DB, JSON, Elaborated, Contract) :-
         id_pairs: Id_Pairs,
         dependencies: Dependencies,
         backlinks: Backlinks,
-        captures_out: Captures_Out
+        captures_out: Captures_Out,
+        explicit_ids: Explicit_Ids
     }.
 
 :- use_module(core(document/inference)).
 json_elaborate(DB,JSON,Context,Captures_In,Elaborated,Ids,Dependencies,SH-ST,Captures_Out) :-
+    json_elaborate(DB,JSON,Context,Captures_In,Elaborated,Ids,Dependencies,SH-ST,Captures_Out,_Explicit_Ids).
+
+json_elaborate(DB,JSON,Context,Captures_In,Elaborated,Ids,Dependencies,SH-ST,Captures_Out,Explicit_Ids) :-
     infer_type(DB,Context,JSON,Type,Result,captures(Captures_In,Dependencies-[],SH-ST,Captures_Out)),
     (   Result = witness(Witness)
     ->  term_variables(Witness, Vars),
@@ -1070,7 +1096,7 @@ json_elaborate(DB,JSON,Context,Captures_In,Elaborated,Ids,Dependencies,SH-ST,Cap
     database_schema(DB, Schema),
     when(ground(Parents),
          do_or_die(
-             json_assign_ids_(Schema,Context,Ids,Elaborated),
+             json_assign_ids_(Schema,Context,Ids,Explicit_Ids,Elaborated),
              error(unable_to_assign_ids))).
 
 /*
@@ -1147,10 +1173,13 @@ split_fields(Context, Descriptor, JSON, Key_Fields, Normal_Fields) :-
              Normal_Fields).
 
 json_assign_ids(DB,Context,Ids,JSON) :-
-    database_schema(DB, Schema),
-    json_assign_ids_(Schema,Context,Ids,JSON).
+    json_assign_ids(DB,Context,Ids,_,JSON).
 
-json_assign_ids_(Schema,Context,Ids,JSON) :-
+json_assign_ids(DB,Context,Ids,Explicit_Ids,JSON) :-
+    database_schema(DB, Schema),
+    json_assign_ids_(Schema,Context,Ids,Explicit_Ids,JSON).
+
+json_assign_ids_(Schema,Context,Ids,Explicit_Ids,JSON) :-
     get_dict('@type',JSON,Type),
     (   schema_is_subdocument(Schema, Type)
     %% Great, it's a subdocument inserted at the top level
@@ -1164,18 +1193,21 @@ json_assign_ids_(Schema,Context,Ids,JSON) :-
         del_dict('@linked-by', JSON, _, JSON2)
     ;   Path = [],
         JSON2 = JSON),
-    json_assign_ids_(Schema,Context,JSON2,Ids,Path).
+    json_assign_ids_(Schema,Context,JSON2,Ids,Explicit_Ids,Path).
 
-json_assign_ids_(_Schema,_Context,JSON,[],_Path) :-
+json_assign_ids_(_Schema,_Context,JSON,[],[],_Path) :-
     \+ is_dict(JSON),
     !.
-json_assign_ids_(_Schema,_Context,JSON,[],_Path) :-
+json_assign_ids_(_Schema,_Context,JSON,[],[],_Path) :-
     get_dict('@type',JSON,"@id"),
     !.
-json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
+json_assign_ids_(Schema,Context,JSON,Ids,Explicit_Ids,Path) :-
     get_dict('@id',JSON,Id),
     !,
 
+    (   ground(Id)
+    ->  Explicit_Id = [Id]
+    ;   Explicit_Id = []),
     get_dict('@type',JSON,Type),
     (   schema_is_subdocument(Schema, Type)
     ->  Next_Path = Path,
@@ -1193,11 +1225,12 @@ json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
     % is no path dependency. So we don't even submit a valid path
     % here, but rather a fake one that will error if it is encountered
     % later.
-    maplist({Schema, Context}/[Property-Value,Ids]>>(
-                json_assign_ids_(Schema, Context, Value, Ids, [inferred_non_subdocument])
+    maplist({Schema, Context}/[Property-Value,Ids,Value_Explicit_Ids]>>(
+                json_assign_ids_(Schema, Context, Value, Ids, Value_Explicit_Ids, [inferred_non_subdocument])
             ),
             Key_Fields,
-            New_Id_Lists_1),
+            New_Id_Lists_1,
+            Explicit_Lists_1),
 
 
     % Now that all potential dependencies have their key generated,
@@ -1211,35 +1244,41 @@ json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
     % the node(Id) already contains the full path - appending Next_Path would
     % cause duplicate path segments in deeply nested subdocuments.
 
-    maplist({Schema, Context, Id}/[Property-Value,Ids]>>(
-                json_assign_ids_(Schema, Context, Value, Ids, [property(Property),node(Id)])
+    maplist({Schema, Context, Id}/[Property-Value,Ids,Value_Explicit_Ids]>>(
+                json_assign_ids_(Schema, Context, Value, Ids, Value_Explicit_Ids, [property(Property),node(Id)])
             ),
             Normal_Fields,
-            New_Id_Lists_2),
+            New_Id_Lists_2,
+            Explicit_Lists_2),
     append(New_Id_Lists_1, New_Id_Lists_2, New_Id_Lists),
     append(New_Id_Lists, New_Ids),
+    append(Explicit_Lists_1, Explicit_Lists_2, Explicit_Lists),
+    append(Explicit_Lists, Nested_Explicit_Ids),
+    append(Explicit_Id, Nested_Explicit_Ids, Explicit_Ids),
     (   schema_key_descriptor(Schema, Context, Type, value_hash(_))
     ->  Ids = [Id-value_hash|New_Ids]
     ;   schema_is_subdocument(Schema, Type)
     ->  Ids = [Id-subdocument|New_Ids]
     ;   Ids = [Id-normal|New_Ids]
     ).
-json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
+json_assign_ids_(Schema,Context,JSON,Ids,Explicit_Ids,Path) :-
     get_dict('@container',JSON, "@set"),
     !,
     get_dict('@value', JSON, Values),
-    maplist({Schema,Context,Path}/[Value, Ids]>>(
-                json_assign_ids_(Schema, Context, Value, Ids, Path)
+    maplist({Schema,Context,Path}/[Value, Ids, Value_Explicit_Ids]>>(
+                json_assign_ids_(Schema, Context, Value, Ids, Value_Explicit_Ids, Path)
             ),
             Values,
-            Ids_List),
-    append(Ids_List, Ids).
-json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
+            Ids_List,
+            Explicit_Lists),
+    append(Ids_List, Ids),
+    append(Explicit_Lists, Explicit_Ids).
+json_assign_ids_(Schema,Context,JSON,Ids,Explicit_Ids,Path) :-
     get_dict('@container',JSON, "@array"),
     !,
     get_dict('@value', JSON, Values),
-    array_assign_ids_(Values,Schema,Context,Ids,Path).
-json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
+    array_assign_ids_(Values,Schema,Context,Ids,Explicit_Ids,Path).
+json_assign_ids_(Schema,Context,JSON,Ids,Explicit_Ids,Path) :-
     get_dict('@container',JSON, _),
     !,
     get_dict('@value', JSON, Values),
@@ -1250,33 +1289,36 @@ json_assign_ids_(Schema,Context,JSON,Ids,Path) :-
         numlist(0, Max_Index, Numlist)
     ),
 
-    maplist({Schema,Context,Path}/[Value,Index,Ids]>>(
+    maplist({Schema,Context,Path}/[Value,Index,Ids,Value_Explicit_Ids]>>(
                 New_Path=[index(Index)|Path],
-                json_assign_ids_(Schema, Context, Value, Ids, New_Path)
+                json_assign_ids_(Schema, Context, Value, Ids, Value_Explicit_Ids, New_Path)
             ),
             Values,
             Numlist,
-            Ids_List),
-    append(Ids_List, Ids).
-json_assign_ids_(_Schema,_Context,_JSON,[],_Path).
+            Ids_List,
+            Explicit_Lists),
+    append(Ids_List, Ids),
+    append(Explicit_Lists, Explicit_Ids).
+json_assign_ids_(_Schema,_Context,_JSON,[],[],_Path).
 
-array_assign_ids_([],_,_,[],_) :-
+array_assign_ids_([],_,_,[],[],_) :-
     !.
-array_assign_ids_(Values,Schema,Context,Ids,Path) :-
+array_assign_ids_(Values,Schema,Context,Ids,Explicit_Ids,Path) :-
     length(Values, Value_Len),
     Max_Index is Value_Len - 1,
     numlist(0, Max_Index, Numlist),
-    array_assign_ids_(Values,Numlist,Schema,Context,Ids,Path).
+    array_assign_ids_(Values,Numlist,Schema,Context,Ids,Explicit_Ids,Path).
 
-array_assign_ids_([], [], _, _, [], _).
-array_assign_ids_([H|T], [I|Idx], Schema, Context, Ids, Path) :-
+array_assign_ids_([], [], _, _, [], [], _).
+array_assign_ids_([H|T], [I|Idx], Schema, Context, Ids, Explicit_Ids, Path) :-
     New_Path=[index(I)|Path],
     (   is_list(H)
-    ->  array_assign_ids_(H,Schema,Context,Sub_Ids,New_Path)
-    ;   json_assign_ids_(Schema,Context,H,Sub_Ids,New_Path)
+    ->  array_assign_ids_(H,Schema,Context,Sub_Ids,Sub_Explicit_Ids,New_Path)
+    ;   json_assign_ids_(Schema,Context,H,Sub_Ids,Sub_Explicit_Ids,New_Path)
     ),
     append(Sub_Ids, More_Ids, Ids),
-    array_assign_ids_(T,Idx,Schema,Context,More_Ids,Path).
+    append(Sub_Explicit_Ids, More_Explicit_Ids, Explicit_Ids),
+    array_assign_ids_(T,Idx,Schema,Context,More_Ids,More_Explicit_Ids,Path).
 
 expansion_key(Key,Expansion,Prop,Cleaned) :-
     (   select_dict(json{'@id' : Prop}, Expansion, Cleaned)
@@ -3586,8 +3628,19 @@ check_id_pairs_not_present(Transaction, Elaborated, Id_Pairs, Merge) :-
             ->  (   Merge = true,
                     elaborated_member_equivalent(Transaction, Elaborated, Id)
                 ->  true
+                ;   repeated_valuehash_subdocument(Instance, Id_Pairs, Variety, Id)
+                ->  true
                 ;   throw(error(can_not_insert_existing_object_with_id(Id), _)))
             ;   true))).
+
+% An equivalent ValueHash root already proves the submitted content, while its
+% subdocument ids are path-dependent implementation details of that content.
+repeated_valuehash_subdocument(Instance, Id_Pairs, Variety, Id) :-
+    Variety = subdocument,
+    member(Root_Id-value_hash, Id_Pairs),
+    existing_document_status_(Instance, Root_Id, value_hash, equivalent),
+    atom_concat(Root_Id, '/', Root_Prefix),
+    atom_concat(Root_Prefix, _, Id).
 
 %! check_id_pairs_for_insert(+Transaction, +Elaborated, +Id_Pairs, +Overwrite, +Merge) is det.
 %
@@ -3694,41 +3747,127 @@ elaborated_member_value(Value, Id, Member) :-
 
 % Random ids carry no content, so content equality must reuse the node already stored on an existing parent.
 normalize_repeated_random_subdocuments(Transaction, Elaborated, Normalized) :-
-    normalize_repeated_random_subdocuments(Transaction, reference, Elaborated, Normalized).
+    normalize_repeated_random_subdocuments(Transaction, reference, [], Elaborated, Normalized).
 
 normalize_repeated_random_subdocuments(Transaction, Reuse, Elaborated, Normalized) :-
+    normalize_repeated_random_subdocuments(Transaction, Reuse, [], Elaborated, Normalized).
+
+normalize_repeated_random_subdocuments(Transaction, Reuse, Explicit_Ids, Elaborated, Normalized) :-
     (   get_dict('@id', Elaborated, Id),
         ground(Id),
         database_instance(Transaction, Instance),
         xrdf(Instance, Id, _, _)
-    ->  normalize_repeated_random_subdocument_fields(Transaction, Reuse, Elaborated, Normalized)
+    ->  normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Elaborated, Normalized)
     ;   Normalized = Elaborated).
 
-normalize_repeated_random_subdocument_fields(Transaction, Reuse, Elaborated, Normalized) :-
+normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Elaborated, Normalized) :-
     dict_pairs(Elaborated, Tag, Pairs),
     get_dict('@id', Elaborated, Parent_Id),
-    maplist({Transaction, Reuse, Parent_Id}/[Key-Value,Key-Normalized_Value]>>(
-                normalize_repeated_random_subdocument_value(Transaction, Reuse, Parent_Id, Key, Value, Normalized_Value)
+    (   Reuse = reference,
+        member(_-Container_Value, Pairs),
+        is_dict(Container_Value),
+        get_dict('@container', Container_Value, Container),
+        memberchk(Container, ["@list", "@array"])
+    ->  (   stored_subdocument_elaboration(Transaction, Parent_Id, Stored_Parent)
+        ->  true
+        ;   Stored_Parent = none)
+    ;   Stored_Parent = none),
+    convlist({Transaction, Reuse, Explicit_Ids, Parent_Id, Stored_Parent}/[Key-Value,Key-Normalized_Value]>>(
+                normalize_repeated_random_subdocument_pair(Transaction, Reuse, Explicit_Ids, Parent_Id, Stored_Parent, Key, Value, Normalized_Value)
             ),
             Pairs,
             Normalized_Pairs),
     dict_pairs(Normalized, Tag, Normalized_Pairs).
 
-normalize_repeated_random_subdocument_value(Transaction, Reuse, Parent_Id, Property, Value, Normalized) :-
+normalize_repeated_random_subdocument_pair(Transaction, Reuse, Explicit_Ids, Parent_Id, Stored_Parent, Key, Value, Normalized_Value) :-
+    (   repeated_existing_ordered_container(Transaction, Reuse, Stored_Parent, Key, Value)
+    ->  fail
+    ;   normalize_repeated_random_subdocument_value(Transaction, Reuse, Explicit_Ids, Parent_Id, Key, Value, Normalized_Value)
+    ).
+
+% Ordered container nodes are anonymous and fresh on every write, so an exact
+% repeat must not write another copy of a container that the parent already has.
+repeated_existing_ordered_container(Transaction, Reuse, Stored_Parent, Property, Value) :-
+    Reuse = reference,
+    is_dict(Stored_Parent),
+    is_dict(Value),
+    get_dict('@container', Value, Container),
+    memberchk(Container, ["@list", "@array"]),
+    \+ elaborated_has_capture(Value),
+    get_dict(Property, Stored_Parent, Stored_Value),
+    canonical_elaborated_value(Transaction, Value, Canonical),
+    canonical_elaborated_value(Transaction, Stored_Value, Stored_Canonical),
+    Canonical = Stored_Canonical.
+
+normalize_repeated_random_subdocument_value(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized) :-
     is_dict(Value),
     get_dict('@container', Value, "@set"),
     !,
     get_dict('@value', Value, Members),
-    maplist({Transaction, Reuse, Parent_Id, Property}/[Member,Normalized_Member]>>(
-                normalize_repeated_random_subdocument_member(Transaction, Reuse, Parent_Id, Property, Member, Normalized_Member)
-            ),
-            Members,
-            Normalized_Members),
+    normalize_repeated_random_subdocument_set_members(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Members, [], _, Normalized_Members),
     put_dict('@value', Value, Normalized_Members, Normalized).
-normalize_repeated_random_subdocument_value(Transaction, Reuse, Parent_Id, Property, Value, Normalized) :-
-    normalize_repeated_random_subdocument_member(Transaction, Reuse, Parent_Id, Property, Value, Normalized).
+normalize_repeated_random_subdocument_value(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized) :-
+    normalize_repeated_random_subdocument_member(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized).
 
-normalize_repeated_random_subdocument_member(Transaction, Reuse, Parent_Id, Property, Value, Normalized) :-
+normalize_repeated_random_subdocument_set_members(
+    _Transaction, _Reuse, _Explicit_Ids, _Parent_Id, _Property, [], Cache, Cache, []).
+normalize_repeated_random_subdocument_set_members(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Property,
+    [Member|Members], Cache0, Cache, [Normalized_Member|Normalized_Members]) :-
+    normalize_repeated_random_subdocument_set_member(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Cache0, Cache1, Member, Normalized_Member),
+    normalize_repeated_random_subdocument_set_members(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Members, Cache1, Cache, Normalized_Members).
+
+normalize_repeated_random_subdocument_set_member(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Cache0, Cache, Value, Normalized) :-
+    is_dict(Value),
+    get_dict('@id', Value, Child_Id),
+    ground(Child_Id),
+    get_dict('@type', Value, Type),
+    Type \= "@id",
+    is_subdocument(Transaction, Type),
+    !,
+    (   key_descriptor(Transaction, Type, random(Base)),
+        % A capture makes the generated identifier visible inside the transaction.
+        \+ elaborated_has_capture(Value)
+    ->  cached_existing_random_subdocument_candidates(
+            Transaction, Parent_Id, Property, Base, Cache0, Cache, Candidates),
+        (   matching_existing_random_subdocument_from_candidates(
+                Transaction, Reuse, Explicit_Ids, Parent_Id, Candidates, Value, Existing)
+        ->  Normalized = Existing
+        ;   normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Value, Normalized)
+        )
+    ;   Cache = Cache0,
+        normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Value, Normalized)
+    ).
+normalize_repeated_random_subdocument_set_member(
+    _Transaction, _Reuse, _Explicit_Ids, _Parent_Id, _Property, Cache, Cache, Value, Value).
+
+cached_existing_random_subdocument_candidates(
+    Transaction, Parent_Id, Property, Base, Cache0, Cache, Candidate_Index) :-
+    (   memberchk(Base-Candidate_Index, Cache0)
+    ->  Cache = Cache0
+    ;   existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates),
+        index_existing_random_subdocument_candidates(Candidates, Candidate_Index),
+        Cache = [Base-Candidate_Index|Cache0]
+    ).
+
+index_existing_random_subdocument_candidates(Candidates, Index) :-
+    empty_assoc(Empty),
+    index_existing_random_subdocument_candidates(Candidates, Empty, Index).
+
+index_existing_random_subdocument_candidates([], Index, Index).
+index_existing_random_subdocument_candidates([Candidate|Candidates], Index0, Index) :-
+    Candidate = existing_candidate(_Existing_Id, Canonical, _Existing_Elaborated),
+    (   get_assoc(Canonical, Index0, Existing)
+    ->  put_assoc(Canonical, Index0, [Candidate|Existing], Index1)
+    ;   put_assoc(Canonical, Index0, [Candidate], Index1)
+    ),
+    index_existing_random_subdocument_candidates(Candidates, Index1, Index).
+
+normalize_repeated_random_subdocument_member(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized) :-
     is_dict(Value),
     get_dict('@id', Value, Child_Id),
     ground(Child_Id),
@@ -3739,11 +3878,11 @@ normalize_repeated_random_subdocument_member(Transaction, Reuse, Parent_Id, Prop
     (   key_descriptor(Transaction, Type, random(Base)),
         % A capture makes the generated identifier visible inside the transaction.
         \+ elaborated_has_capture(Value),
-        matching_existing_random_subdocument(Transaction, Reuse, Parent_Id, Property, Base, Value, Existing)
+        matching_existing_random_subdocument(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Base, Value, Existing)
     ->  Normalized = Existing
-    ;   normalize_repeated_random_subdocument_fields(Transaction, Reuse, Value, Normalized)
+    ;   normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Value, Normalized)
     ).
-normalize_repeated_random_subdocument_member(_Transaction, _Reuse, _Parent_Id, _Property, Value, Value).
+normalize_repeated_random_subdocument_member(_Transaction, _Reuse, _Explicit_Ids, _Parent_Id, _Property, Value, Value).
 
 elaborated_has_capture(Value) :-
     is_dict(Value),
@@ -3765,19 +3904,38 @@ elaborated_has_capture(Value) :-
     member(Member, Value),
     elaborated_has_capture(Member).
 
-matching_existing_random_subdocument(Transaction, Reuse, Parent_Id, Property, Base, Value, Existing) :-
+matching_existing_random_subdocument(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Base, Value, Existing) :-
+    existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates),
+    index_existing_random_subdocument_candidates(Candidates, Candidate_Index),
+    matching_existing_random_subdocument_from_candidates(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Candidate_Index, Value, Existing).
+
+existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates) :-
     database_and_default_prefixes(Transaction, Prefixes),
     path_component([type(Base),property(Property),node(Parent_Id)], Prefixes, [Path_Base]),
     prefix_expand(Path_Base, Prefixes, Path_Base_Ex),
-    canonical_elaborated_content(Transaction, Value, Canonical),
     database_instance(Transaction, Instance),
-    xrdf(Instance, Parent_Id, Property, Existing_Id),
-    % Migrations use fresh random ids to repair nonconforming stored ids.
-    atom_concat(Path_Base_Ex, _, Existing_Id),
-    stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
-    % A bound output would turn differing content into a typecast error.
-    canonical_elaborated_content(Transaction, Existing_Elaborated, Existing_Canonical),
-    Existing_Canonical = Canonical,
+    findall(
+        existing_candidate(Existing_Id, Canonical, Existing_Elaborated),
+        (   xrdf(Instance, Parent_Id, Property, Existing_Id),
+            % Migrations use fresh random ids to repair nonconforming stored ids.
+            atom_concat(Path_Base_Ex, _, Existing_Id),
+            stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
+            % A bound output would turn differing content into a typecast error.
+            canonical_elaborated_content(Transaction, Existing_Elaborated, Canonical)
+        ),
+        Candidates).
+
+matching_existing_random_subdocument_from_candidates(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Candidate_Index, Value, Existing) :-
+    canonical_elaborated_content(Transaction, Value, Canonical),
+    get_assoc(Canonical, Candidate_Index, Matching_Candidates),
+    member(existing_candidate(Existing_Id, Canonical, Existing_Elaborated), Matching_Candidates),
+    get_dict('@id', Value, Child_Id),
+    (   Reuse \= reference,
+        memberchk(Child_Id, Explicit_Ids)
+    ->  Existing_Id = Child_Id
+    ;   true),
     (   Reuse = reference
     ->  Existing = json{'@type': "@id", '@id': Existing_Id}
     ;   Reuse = elaborated(Root_Id),
@@ -3981,7 +4139,7 @@ insert_document(Transaction, Pre_Document, Prefixes, Raw_JSON, Overwrite, _Merge
     ;   insert_json_object(Transaction, Document, Id)
     ).
 insert_document(Transaction, Document, Prefixes, false, Overwrite, Merge, Captures_In, Ids, SH-ST, Captures_Out) :-
-    json_elaborate(Transaction, Document, Prefixes, Captures_In, Elaborated, Id_Pairs, Dependencies, SH-ST, Captures_Out),
+    json_elaborate(Transaction, Document, Prefixes, Captures_In, Elaborated, Id_Pairs, Dependencies, SH-ST, Captures_Out, Explicit_Ids),
     % Are we trying to insert a subdocument?
     do_or_die(
         get_dict('@type', Elaborated, Type),
@@ -4002,7 +4160,7 @@ insert_document(Transaction, Document, Prefixes, false, Overwrite, Merge, Captur
          (
              % Only check existence when overwrite=false (performance optimization)
              check_id_pairs_for_insert(Transaction, Elaborated, Id_Pairs, Overwrite, Merge),
-             insert_document_expanded(Transaction, Elaborated, _)
+             insert_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, _)
          )).
 
 cardinality_json_value(Value, JSON) :-
@@ -4074,7 +4232,7 @@ insert_document_unsafe(Transaction, Prefixes, Document, true, Captures, Id, T-T,
     ;   insert_json_object(Transaction, Document, Id)
     ).
 insert_document_unsafe(Transaction, Prefixes, Document, false, Captures_In, Ids, BLH-BLT, Captures_Out) :-
-    json_elaborate(Transaction, Document, Prefixes, Captures_In, Elaborated, Id_Pairs, Dependencies, BLH-BLT, Captures_Out),
+    json_elaborate(Transaction, Document, Prefixes, Captures_In, Elaborated, Id_Pairs, Dependencies, BLH-BLT, Captures_Out, Explicit_Ids),
     % Are we trying to insert a subdocument?
     do_or_die(
         get_dict('@type', Elaborated, Type),
@@ -4088,25 +4246,37 @@ insert_document_unsafe(Transaction, Prefixes, Document, false, Captures_In, Ids,
         error(missing_field('@id', Elaborated), _)),
     extract_return_ids(Id_Pairs, Ids),
     when(ground(Dependencies),
-         insert_full_replacement_document_expanded(Transaction, Elaborated, Id)).
+         insert_full_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, Id)).
 
 insert_document_expanded(Transaction, Elaborated, ID) :-
-    insert_document_expanded_with_reuse(Transaction, reference, Elaborated, ID).
+    insert_document_expanded_with_explicit_ids(Transaction, [], Elaborated, ID).
+
+insert_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID) :-
+    insert_document_expanded_with_reuse(Transaction, reference, Explicit_Ids, Elaborated, ID).
 
 % Replacement must write reused content in full because deletion may have removed it.
 insert_replacement_document_expanded(Transaction, Elaborated, ID) :-
-    insert_document_expanded_with_reuse(Transaction, elaborated, Elaborated, ID).
+    insert_replacement_document_expanded_with_explicit_ids(Transaction, [], Elaborated, ID).
+
+insert_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID) :-
+    insert_document_expanded_with_reuse(Transaction, elaborated, Explicit_Ids, Elaborated, ID).
 
 insert_full_replacement_document_expanded(Transaction, Elaborated, ID) :-
-    insert_document_expanded_with_reuse(Transaction, rebuild, Elaborated, ID).
+    insert_full_replacement_document_expanded_with_explicit_ids(Transaction, [], Elaborated, ID).
+
+insert_full_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID) :-
+    insert_document_expanded_with_reuse(Transaction, rebuild, Explicit_Ids, Elaborated, ID).
 
 insert_document_expanded_with_reuse(Transaction, Reuse0, Elaborated, ID) :-
+    insert_document_expanded_with_reuse(Transaction, Reuse0, [], Elaborated, ID).
+
+insert_document_expanded_with_reuse(Transaction, Reuse0, Explicit_Ids, Elaborated, ID) :-
     (   Reuse0 = elaborated,
         get_dict('@id', Elaborated, Root_Id)
     ->  Reuse = elaborated(Root_Id)
     ;   Reuse = Reuse0
     ),
-    normalize_repeated_random_subdocuments(Transaction, Reuse, Elaborated, Normalized_Elaborated),
+    normalize_repeated_random_subdocuments(Transaction, Reuse, Explicit_Ids, Elaborated, Normalized_Elaborated),
     insert_elaborated_document_triples(Transaction, Normalized_Elaborated, ID).
 
 insert_elaborated_document_triples(Transaction, Elaborated, ID) :-
@@ -4151,6 +4321,9 @@ insert_document_expanded(Transaction, Elaborated, Contract, Overwrite, Merge, ID
     get_dict(id_pairs, Contract, Id_Pairs),
     get_dict(dependencies, Contract, Dependencies),
     get_dict(backlinks, Contract, Backlinks),
+    (   get_dict(explicit_ids, Contract, Explicit_Ids)
+    ->  true
+    ;   Explicit_Ids = []),
     do_or_die(
         get_dict('@type', Elaborated, Type),
         error(missing_field('@type', Elaborated), _)),
@@ -4161,12 +4334,12 @@ insert_document_expanded(Transaction, Elaborated, Contract, Overwrite, Merge, ID
     database_instance(Transaction, [Instance]),
     (   ground(Dependencies)
     ->  check_id_pairs_for_insert(Transaction, Elaborated, Id_Pairs, Overwrite, Merge),
-        insert_document_expanded(Transaction, Elaborated, ID),
+        insert_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID),
         insert_backlinks(Backlinks, Instance)
     ;   when(ground(Dependencies),
              (
                  check_id_pairs_for_insert(Transaction, Elaborated, Id_Pairs, Overwrite, Merge),
-                 insert_document_expanded(Transaction, Elaborated, ID),
+                 insert_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID),
                  insert_backlinks(Backlinks, Instance)
              ))
     ).
@@ -4203,6 +4376,9 @@ replace_document_expanded(Transaction, Elaborated, Contract, Create, ID) :-
     get_dict(id_pairs, Contract, Id_Pairs),
     get_dict(dependencies, Contract, Dependencies),
     get_dict(backlinks, Contract, Backlinks),
+    (   get_dict(explicit_ids, Contract, Explicit_Ids)
+    ->  true
+    ;   Explicit_Ids = []),
     database_prefixes(Transaction, Context),
     (   SubmittedId \= none
     ->  check_submitted_id_against_generated_id(Context, GeneratedId, SubmittedId)
@@ -4222,19 +4398,22 @@ replace_document_expanded(Transaction, Elaborated, Contract, Create, ID) :-
             )
         )
     ),
-    delete_replacement_value_hash_document(Transaction, ID, Id_Pairs),
+    delete_replacement_value_hash_document(Transaction, ID, Id_Pairs, Create, Elaborated),
     (   ground(Dependencies)
-    ->  insert_replacement_document_expanded(Transaction, Elaborated, ID)
+    ->  insert_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID)
     ;   when(ground(Dependencies),
-             insert_replacement_document_expanded(Transaction, Elaborated, ID))
+             insert_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, ID))
     ).
 
-delete_replacement_value_hash_document(Transaction, Id, Id_Pairs) :-
+delete_replacement_value_hash_document(Transaction, Id, Id_Pairs, Create, Document) :-
     (   memberchk(Id-value_hash, Id_Pairs)
     ->  catch(
             delete_document(Transaction, false, Id),
             error(document_not_found(_), _),
-            true
+            (   Create = true
+            ->  true
+            ;   throw(error(document_not_found(Id, Document), _))
+            )
         )
     ;   true
     ).
@@ -4296,7 +4475,7 @@ replace_document(Transaction, Document, Create, false, Captures_In, Ids, Depende
     ->  Ids = [Id|_] % Bind Id to input if we have it
     ;   true
     ),
-    json_elaborate(Transaction, Document, Context, Captures_In, Elaborated, Id_Pairs, Dependencies, BLH-[], Captures_Out),
+    json_elaborate(Transaction, Document, Context, Captures_In, Elaborated, Id_Pairs, Dependencies, BLH-[], Captures_Out, Explicit_Ids),
     %check_replaceable_has_id(Document, Elaborated, Create, Id),
     die_if(
         BLH \= [],
@@ -4317,11 +4496,11 @@ replace_document(Transaction, Document, Create, false, Captures_In, Ids, Depende
                 )
             ),
             Deletions),
-    delete_replacement_value_hash_document(Transaction, Elaborated_Id, Id_Pairs),
+    delete_replacement_value_hash_document(Transaction, Elaborated_Id, Id_Pairs, Create, Document),
     ensure_transaction_has_builder(instance, Transaction),
     convlist([Id0-Variety,Id0]>>(Variety \= value_hash),Id_Pairs,Ids),
     when(ground(Dependencies),
-         insert_replacement_document_expanded(Transaction, Elaborated, Id)).
+         insert_replacement_document_expanded_with_explicit_ids(Transaction, Explicit_Ids, Elaborated, Id)).
 replace_document(Query_Context, Document, Create, Raw_JSON, Captures_In, Ids, Dependencies, Captures_Out) :-
     is_query_context(Query_Context),
     !,
