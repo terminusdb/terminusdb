@@ -37,6 +37,20 @@ describe('valuehash-subdocuments', function () {
     await document.insert(agent, { schema })
   }
 
+  it('does not create a missing valuehash document during replacement', async function () {
+    await createSchema([
+      { '@type': 'Class', '@id': 'VHReplaceDoc', '@key': { '@type': 'ValueHash' }, x: 'xsd:string' },
+    ])
+    const instance = { '@type': 'VHReplaceDoc', x: 'missing' }
+
+    const missing = await document.replace(agent, { instance }).unverified()
+    expect(missing.status).to.equal(404)
+
+    await document.replace(agent, { instance, create: true })
+    const created = await document.get(agent, { query: { type: 'VHReplaceDoc', as_list: true } })
+    expect(created.body).to.have.lengthOf(1)
+  })
+
   describe('random-keyed subdocuments in valuehash parents', function () {
     const randomSubSchema = [
       { '@type': 'Class', '@id': 'RSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
