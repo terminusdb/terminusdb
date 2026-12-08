@@ -2853,7 +2853,8 @@ get_document_uri(Desc, Include_Subdocuments, ID) :-
     open_descriptor(Desc,Transaction),
     get_document_uri(Transaction, Include_Subdocuments, ID).
 get_document_uri(DB, Include_Subdocuments, Uri) :-
-    is_simple_class(DB, Class),
+    database_schema(DB, Schema),
+    enumerate_schema_simple_classes(Schema, Class),
     (   Include_Subdocuments = true
     ->  true
     ;   \+ is_subdocument(DB, Class)),
@@ -3222,7 +3223,8 @@ get_schema_document_uri(Desc, ID) :-
     get_schema_document_uri(Transaction, ID).
 get_schema_document_uri(_DB, '@context').
 get_schema_document_uri(DB, Uri) :-
-    is_frame_class(DB, Uri).
+    database_schema(DB, Schema),
+    enumerate_schema_frame_classes(Schema, Uri).
 
 get_schema_document(Query_Context, Id, Document) :-
     is_query_context(Query_Context),

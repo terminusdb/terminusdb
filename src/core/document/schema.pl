@@ -61,7 +61,9 @@
               class_super/3,
               supermap/3,
               schema_read_layer/2,
-              system_frame_class/1
+              system_frame_class/1,
+              enumerate_schema_frame_classes/2,
+              enumerate_schema_simple_classes/2
           ]).
 
 /*
@@ -245,6 +247,17 @@ is_schema_simple_class(Schema, Class) :-
 is_schema_simple_class_tabled(Layer, Class) :-
     system_class(C),
     xrdf([_{read: Layer}], Class, rdf:type, C).
+
+% Document streams enumerate the store directly: answer-trie order is
+% consumption-dependent, so the tabled predicates cannot tile a skip/count
+% paged stream. xrdf yields the lexicographic subject order of the layer.
+enumerate_schema_frame_classes(Schema, Class) :-
+    system_frame_class(C),
+    xrdf(Schema, Class, rdf:type, C).
+
+enumerate_schema_simple_classes(Schema, Class) :-
+    system_class(C),
+    xrdf(Schema, Class, rdf:type, C).
 
 is_base_type(Type) :-
     base_type(Type).
