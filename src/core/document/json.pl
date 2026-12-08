@@ -3775,7 +3775,9 @@ matching_existing_random_subdocument(Transaction, Reuse, Parent_Id, Property, Ba
     % Migrations use fresh random ids to repair nonconforming stored ids.
     atom_concat(Path_Base_Ex, _, Existing_Id),
     stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
-    canonical_elaborated_content(Transaction, Existing_Elaborated, Canonical),
+    % A bound output would turn differing content into a typecast error.
+    canonical_elaborated_content(Transaction, Existing_Elaborated, Existing_Canonical),
+    Existing_Canonical = Canonical,
     (   Reuse = reference
     ->  Existing = json{'@type': "@id", '@id': Existing_Id}
     ;   Reuse = elaborated(Root_Id),
