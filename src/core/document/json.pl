@@ -438,12 +438,32 @@ get_path_value(Elaborated,Prefixes,Path,Value) :-
     ).
 get_path_value(Elaborated,Prefixes,[I|Path],Value) :-
     is_list(Elaborated),
-    sort(Elaborated, Sorted),
+    maplist(valuehash_idless_sort_form, Elaborated, Idless),
+    sort(Idless, Sorted),
     !,
     % We must be sorted to ensure stability.
     % NOTE: This probably breaks if there are unbound dictionary tags!
     nth0(I, Sorted, Elt),
     get_path_value(Elt, Prefixes, Path, Value).
+
+valuehash_idless_sort_form(Value, Value) :-
+    is_dict(Value),
+    get_dict('@type', Value, "@id"),
+    !.
+valuehash_idless_sort_form(Value, Idless) :-
+    is_dict(Value),
+    !,
+    dict_pairs(Value, Tag, Pairs),
+    (   select('@id'-_, Pairs, Data_Pairs)
+    ->  true
+    ;   Data_Pairs = Pairs),
+    maplist([Key-Member,Key-Idless_Member]>>valuehash_idless_sort_form(Member, Idless_Member), Data_Pairs, Idless_Pairs),
+    dict_pairs(Idless, Tag, Idless_Pairs).
+valuehash_idless_sort_form(Value, Idless) :-
+    is_list(Value),
+    !,
+    maplist(valuehash_idless_sort_form, Value, Idless).
+valuehash_idless_sort_form(Value, Value).
 
 get_field_values(JSON,DB,Context,Fields,Values) :-
     findall(
@@ -3608,8 +3628,19 @@ check_id_pairs_not_present(Transaction, Elaborated, Id_Pairs, Merge) :-
             ->  (   Merge = true,
                     elaborated_member_equivalent(Transaction, Elaborated, Id)
                 ->  true
+                ;   repeated_valuehash_subdocument(Instance, Id_Pairs, Variety, Id)
+                ->  true
                 ;   throw(error(can_not_insert_existing_object_with_id(Id), _)))
             ;   true))).
+
+% An equivalent ValueHash root already proves the submitted content, while its
+% subdocument ids are path-dependent implementation details of that content.
+repeated_valuehash_subdocument(Instance, Id_Pairs, Variety, Id) :-
+    Variety = subdocument,
+    member(Root_Id-value_hash, Id_Pairs),
+    existing_document_status_(Instance, Root_Id, value_hash, equivalent),
+    atom_concat(Root_Id, '/', Root_Prefix),
+    atom_concat(Root_Prefix, _, Id).
 
 %! check_id_pairs_for_insert(+Transaction, +Elaborated, +Id_Pairs, +Overwrite, +Merge) is det.
 %

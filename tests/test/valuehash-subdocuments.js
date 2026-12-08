@@ -117,6 +117,39 @@ describe('valuehash-subdocuments', function () {
       expect(result.body[0].sub).to.have.lengthOf(2)
     })
 
+    it('uses the same valuehash id when set input order changes', async function () {
+      await createSchema([
+        { '@type': 'Class', '@id': 'RSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+        { '@type': 'Class', '@id': 'VHMultiSet', '@key': { '@type': 'ValueHash' }, sub: { '@type': 'Set', '@class': 'RSub' } },
+      ])
+      const forward = { '@type': 'VHMultiSet', sub: [{ '@type': 'RSub', x: 'a' }, { '@type': 'RSub', x: 'b' }] }
+      const reverse = { '@type': 'VHMultiSet', sub: [...forward.sub].reverse() }
+
+      const firstInsert = await document.insert(agent, { instance: forward })
+      const secondInsert = await document.insert(agent, { instance: reverse })
+
+      expect(secondInsert.headers[DATA_VERSION_HEADER]).to.equal(firstInsert.headers[DATA_VERSION_HEADER])
+      const result = await document.get(agent, { query: { type: 'VHMultiSet', as_list: true } })
+      expect(result.body).to.have.lengthOf(1)
+    })
+
+    it('round-trips a multi-member set without changing the valuehash id', async function () {
+      await createSchema([
+        { '@type': 'Class', '@id': 'RSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+        { '@type': 'Class', '@id': 'VHMultiSet', '@key': { '@type': 'ValueHash' }, sub: { '@type': 'Set', '@class': 'RSub' } },
+      ])
+      const instance = { '@type': 'VHMultiSet', sub: [{ '@type': 'RSub', x: 'a' }, { '@type': 'RSub', x: 'b' }] }
+
+      await document.insert(agent, { instance })
+      const inserted = await document.get(agent, { query: { type: 'VHMultiSet', as_list: true } })
+      expect(inserted.body).to.have.lengthOf(1)
+      const roundTrip = await document.insert(agent, { instance: inserted.body[0] })
+      expect(roundTrip.status).to.equal(200)
+      const result = await document.get(agent, { query: { type: 'VHMultiSet', as_list: true } })
+      expect(result.body).to.have.lengthOf(1)
+      expect(result.body[0]['@id']).to.equal(inserted.body[0]['@id'])
+    })
+
     for (const container of ['List', 'Array']) {
       it(`does not grow a ${container} of random-keyed subdocuments on an identical repeat insert`, async function () {
         await createSchema([
