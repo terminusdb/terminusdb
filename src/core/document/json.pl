@@ -3773,14 +3773,68 @@ normalize_repeated_random_subdocument_value(Transaction, Reuse, Explicit_Ids, Pa
     get_dict('@container', Value, "@set"),
     !,
     get_dict('@value', Value, Members),
-    maplist({Transaction, Reuse, Explicit_Ids, Parent_Id, Property}/[Member,Normalized_Member]>>(
-                normalize_repeated_random_subdocument_member(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Member, Normalized_Member)
-            ),
-            Members,
-            Normalized_Members),
+    normalize_repeated_random_subdocument_set_members(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Members, [], _, Normalized_Members),
     put_dict('@value', Value, Normalized_Members, Normalized).
 normalize_repeated_random_subdocument_value(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized) :-
     normalize_repeated_random_subdocument_member(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized).
+
+normalize_repeated_random_subdocument_set_members(
+    _Transaction, _Reuse, _Explicit_Ids, _Parent_Id, _Property, [], Cache, Cache, []).
+normalize_repeated_random_subdocument_set_members(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Property,
+    [Member|Members], Cache0, Cache, [Normalized_Member|Normalized_Members]) :-
+    normalize_repeated_random_subdocument_set_member(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Cache0, Cache1, Member, Normalized_Member),
+    normalize_repeated_random_subdocument_set_members(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Members, Cache1, Cache, Normalized_Members).
+
+normalize_repeated_random_subdocument_set_member(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Cache0, Cache, Value, Normalized) :-
+    is_dict(Value),
+    get_dict('@id', Value, Child_Id),
+    ground(Child_Id),
+    get_dict('@type', Value, Type),
+    Type \= "@id",
+    is_subdocument(Transaction, Type),
+    !,
+    (   key_descriptor(Transaction, Type, random(Base)),
+        % A capture makes the generated identifier visible inside the transaction.
+        \+ elaborated_has_capture(Value)
+    ->  cached_existing_random_subdocument_candidates(
+            Transaction, Parent_Id, Property, Base, Cache0, Cache, Candidates),
+        (   matching_existing_random_subdocument_from_candidates(
+                Transaction, Reuse, Explicit_Ids, Parent_Id, Candidates, Value, Existing)
+        ->  Normalized = Existing
+        ;   normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Value, Normalized)
+        )
+    ;   Cache = Cache0,
+        normalize_repeated_random_subdocument_fields(Transaction, Reuse, Explicit_Ids, Value, Normalized)
+    ).
+normalize_repeated_random_subdocument_set_member(
+    _Transaction, _Reuse, _Explicit_Ids, _Parent_Id, _Property, Cache, Cache, Value, Value).
+
+cached_existing_random_subdocument_candidates(
+    Transaction, Parent_Id, Property, Base, Cache0, Cache, Candidate_Index) :-
+    (   memberchk(Base-Candidate_Index, Cache0)
+    ->  Cache = Cache0
+    ;   existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates),
+        index_existing_random_subdocument_candidates(Candidates, Candidate_Index),
+        Cache = [Base-Candidate_Index|Cache0]
+    ).
+
+index_existing_random_subdocument_candidates(Candidates, Index) :-
+    empty_assoc(Empty),
+    index_existing_random_subdocument_candidates(Candidates, Empty, Index).
+
+index_existing_random_subdocument_candidates([], Index, Index).
+index_existing_random_subdocument_candidates([Candidate|Candidates], Index0, Index) :-
+    Candidate = existing_candidate(_Existing_Id, Canonical, _Existing_Elaborated),
+    (   get_assoc(Canonical, Index0, Existing)
+    ->  put_assoc(Canonical, Index0, [Candidate|Existing], Index1)
+    ;   put_assoc(Canonical, Index0, [Candidate], Index1)
+    ),
+    index_existing_random_subdocument_candidates(Candidates, Index1, Index).
 
 normalize_repeated_random_subdocument_member(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Value, Normalized) :-
     is_dict(Value),
@@ -3820,22 +3874,36 @@ elaborated_has_capture(Value) :-
     elaborated_has_capture(Member).
 
 matching_existing_random_subdocument(Transaction, Reuse, Explicit_Ids, Parent_Id, Property, Base, Value, Existing) :-
+    existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates),
+    index_existing_random_subdocument_candidates(Candidates, Candidate_Index),
+    matching_existing_random_subdocument_from_candidates(
+        Transaction, Reuse, Explicit_Ids, Parent_Id, Candidate_Index, Value, Existing).
+
+existing_random_subdocument_candidates(Transaction, Parent_Id, Property, Base, Candidates) :-
     database_and_default_prefixes(Transaction, Prefixes),
     path_component([type(Base),property(Property),node(Parent_Id)], Prefixes, [Path_Base]),
     prefix_expand(Path_Base, Prefixes, Path_Base_Ex),
-    canonical_elaborated_content(Transaction, Value, Canonical),
     database_instance(Transaction, Instance),
-    xrdf(Instance, Parent_Id, Property, Existing_Id),
+    findall(
+        existing_candidate(Existing_Id, Canonical, Existing_Elaborated),
+        (   xrdf(Instance, Parent_Id, Property, Existing_Id),
+            % Migrations use fresh random ids to repair nonconforming stored ids.
+            atom_concat(Path_Base_Ex, _, Existing_Id),
+            stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
+            canonical_elaborated_content(Transaction, Existing_Elaborated, Canonical)
+        ),
+        Candidates).
+
+matching_existing_random_subdocument_from_candidates(
+    Transaction, Reuse, Explicit_Ids, Parent_Id, Candidate_Index, Value, Existing) :-
+    canonical_elaborated_content(Transaction, Value, Canonical),
+    get_assoc(Canonical, Candidate_Index, Matching_Candidates),
+    member(existing_candidate(Existing_Id, Canonical, Existing_Elaborated), Matching_Candidates),
     get_dict('@id', Value, Child_Id),
     (   Reuse \= reference,
         memberchk(Child_Id, Explicit_Ids)
     ->  Existing_Id = Child_Id
     ;   true),
-    % Migrations use fresh random ids to repair nonconforming stored ids.
-    atom_concat(Path_Base_Ex, _, Existing_Id),
-    stored_subdocument_elaboration(Transaction, Existing_Id, Existing_Elaborated),
-    canonical_elaborated_content(Transaction, Existing_Elaborated, Existing_Canonical),
-    Canonical = Existing_Canonical,
     (   Reuse = reference
     ->  Existing = json{'@type': "@id", '@id': Existing_Id}
     ;   Reuse = elaborated(Root_Id),

@@ -97,6 +97,26 @@ describe('valuehash-subdocuments', function () {
       expect(result.body[0].sub[0].x).to.equal('a')
     })
 
+    it('matches every member of a repeated multi-member random subdocument set', async function () {
+      await createSchema([
+        { '@type': 'Class', '@id': 'RSub', '@subdocument': [], '@key': { '@type': 'Random' }, x: 'xsd:string' },
+        { '@type': 'Class', '@id': 'VHMultiSet', '@key': { '@type': 'ValueHash' }, sub: { '@type': 'Set', '@class': 'RSub' } },
+      ])
+      const instance = { '@type': 'VHMultiSet', sub: [{ '@type': 'RSub', x: 'a' }, { '@type': 'RSub', x: 'b' }] }
+
+      const firstInsert = await document.insert(agent, { instance })
+      const inserted = await document.get(agent, { query: { type: 'VHMultiSet', as_list: true } })
+      const commitsBefore = await documentHistoryLength(agent, dbName, inserted.body[0]['@id'])
+      const secondInsert = await document.insert(agent, { instance })
+      const commitsAfter = await documentHistoryLength(agent, dbName, inserted.body[0]['@id'])
+
+      expect(secondInsert.headers[DATA_VERSION_HEADER]).to.equal(firstInsert.headers[DATA_VERSION_HEADER])
+      expect(commitsAfter).to.equal(commitsBefore)
+      const result = await document.get(agent, { query: { type: 'VHMultiSet', as_list: true } })
+      expect(result.body).to.have.lengthOf(1)
+      expect(result.body[0].sub).to.have.lengthOf(2)
+    })
+
     for (const container of ['List', 'Array']) {
       it(`does not grow a ${container} of random-keyed subdocuments on an identical repeat insert`, async function () {
         await createSchema([
