@@ -39,11 +39,11 @@ Curious for more? Join the community with fellow graph builders on **[Discord](h
 
 ## Getting Started
 
-The easiest way to install TerminusDB as a developer is by following the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). It can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap the ability to try TerminusDB on the command line, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing and local vector search.
+The easiest way to install TerminusDB as a developer is to run the 12.1 release candidate with vectorsearch using [docker-compose](vectorsearch/docker-compose.yml). Then connect to the [admin panel on localhost:6363](http://localhost:6363). Or, follow the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). TerminusDB can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap both the ability to try TerminusDB on the command line and to serve requests on `:6363`, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing, local vector search and processing JSON as a graph.
 
-For deployments, copy the [docker-compose.yml](./docker-compose.yml) file from the repository.
+For a deployment that includes a local Ollama, copy the [docker-compose.yml](./vectorlink/docker-compose.yml) file from the repository.
 
-> **Try the 12.1 release candidate:** the [vectorsearch/](./vectorsearch/) folder has a docker compose setup for `12.1-rc` with built-in vector search and local embeddings (no API key needed). It is a release candidate, not a final release. See [vectorsearch/README.md](./vectorsearch/README.md).
+> **Try the 12.1 release candidate:** the [vectorsearch/](./vectorsearch/) folder has a docker compose setup for `12.1-rc` with built-in vector search and local embeddings (no API key needed). It is a release candidate that is getting released very soon. See [vectorsearch/README.md](./vectorsearch/README.md).
 
 1. Add the following to a `.env` file in the source directory:
 
