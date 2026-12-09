@@ -7,36 +7,39 @@
 
 ---
 
-[![Native Build](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml/badge.svg?branch=main&event=push)](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml)
-[![Docker Build](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml/badge.svg?branch=main)](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml)
+[![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=terminusdb-terminusdb)](https://insights.linuxfoundation.org/project/terminusdb-terminusdb)
 
 [![Issues](https://img.shields.io/github/issues/terminusdb/terminusdb)](https://github.com/terminusdb/terminusdb/issues)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-[![LFX Health Score](https://insights.linuxfoundation.org/api/badge/health-score?project=terminusdb-terminusdb)](https://insights.linuxfoundation.org/project/terminusdb-terminusdb)
+
+[![Native Build](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml/badge.svg?branch=main&event=push)](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml)
+[![Docker Build](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml/badge.svg?branch=main)](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml)
 
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
 **TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
 
-TerminusDB allows you to link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion). It's designed as a system of record, making data management collaborative, versioned, and queryable.
+TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion). It's designed as a system of record, making data management collaborative, versioned, and queryable.
 
 ### Key Features
 
 - **Revision Control**: Commits for every update — track changes over time
 - **JSON Diff and Patch**: Differences between commits can be applied as patches
 - **Push/Pull/Clone**: Communicate diffs between nodes using familiar git-like operations
-- **Time-Travel Queries**: Query any state of the database at any historical commit
 - **Document + Knowledge Graph**: Link JSON documents in a knowledge graph using JSON-LD
 - **Multimodal**: Support for REST API, GraphQL, WOQL and using RDF semantics
 - **Goal seeking**: Built in unification, path queries, and a datalog logic engine
+- **Time-Travel Queries**: Query any state of the database at any historical commit
 
 ### Join the community
 
-If TerminusDB looks useful to you, please **star the repo** ⭐ so you can find it again. Questions or ideas? Talk with us and other graph builders on **[Discord](https://discord.gg/yTJKAma)**.
+If this looks cool, please **star our repo** ⭐.
+
+Curious for more? Join the community with fellow graph builders on **[Discord](https://discord.gg/yTJKAma)**.
 
 ## Getting Started
 
-The easiest way to install TerminusDB as a developer is by following the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). It can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap the ability to try TerminusDB on the command line, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing.
+The easiest way to install TerminusDB as a developer is by following the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). It can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap the ability to try TerminusDB on the command line, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing and local vector search.
 
 For deployments, copy the [docker-compose.yml](./docker-compose.yml) file from the repository.
 
