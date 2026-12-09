@@ -15,7 +15,7 @@
 #
 services:
   terminusdb-server:
-    image: terminusdb/terminusdb-server:12.1-rc
+    image: terminusdb/terminusdb-server:dev
     pull_policy: always
     hostname: terminusdb-server
     tty: true
