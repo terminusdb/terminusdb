@@ -1,3 +1,17 @@
+# TerminusDB Server 12.1.0 Release Candidate 7
+
+## Bugfixes
+* Compare differing Random subdocuments without a cast error by @picbeats in https://github.com/terminusdb/terminusdb/pull/2722
+* Correct ValueHash replacement and Random subdocument reuse in https://github.com/terminusdb/terminusdb/pull/2723
+* Enumerate document stream classes in stable store order in https://github.com/terminusdb/terminusdb/pull/2725
+
+## Maintenance
+* Bump version to 12.1.0-rc7 in https://github.com/terminusdb/terminusdb/pull/2726
+* Update README.md in https://github.com/terminusdb/terminusdb/pull/2727
+
+
+**Full Changelog**: https://github.com/terminusdb/terminusdb/compare/v12.1.0-rc6...v12.1.0-rc7
+
 # TerminusDB Server 12.1.0 Release Candidate 6
 
 Release Candidate 6 makes rebase conflict handling and many merge behaviors more explicit, it supportes additional content-addressed keys and ownership for shared ValueHashed subdocuments and `sys:JSON`, and improves previously slow document streams from starving ordinary reads, and hardens vectorlink indexing against startup delays, disconnected clients and retryable failures. The changes in behavior are brought in before we release 12.1 to follow semantic versioning.
