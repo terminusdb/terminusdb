@@ -19,7 +19,7 @@
 
 **TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
 
-TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion). It's designed as a system of record, making data management collaborative, versioned, and queryable.
+TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb). It's designed as a system of record, making data management collaborative, versioned, and queryable.
 
 ### Key Features
 
@@ -39,7 +39,7 @@ Curious for more? Join the community with fellow graph builders on **[Discord](h
 
 ## Getting Started
 
-The easiest way to install TerminusDB as a developer is to run the 12.1 release candidate with vectorsearch using [docker-compose](vectorsearch/docker-compose.yml). Then connect to the [admin panel on localhost:6363](http://localhost:6363). Or, follow the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). TerminusDB can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap both the ability to try TerminusDB on the command line and to serve requests on `:6363`, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing, local vector search and processing JSON as a graph.
+The easiest way to install TerminusDB as a developer is to run the 12.1 release candidate with vectorsearch using [docker-compose](vectorsearch/docker-compose.yml). Then connect to the [admin panel on localhost:6363](http://localhost:6363). Or, follow the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/?utm_source=github_terminusdb) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). TerminusDB can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap both the ability to try TerminusDB on the command line and to serve requests on `:6363`, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing, local vector search and processing JSON as a graph.
 
 For a deployment that includes a local Ollama, copy the [docker-compose.yml](./vectorlink/docker-compose.yml) file from the repository.
 
@@ -61,15 +61,15 @@ Notes:
 
 You should be able to view TerminusDB running by default at `localhost:6363`
 
-> If you're installing TerminusDB on Windows with Docker, follow the comprehensive guide for [TerminusDB on Windows with Docker]([https://dfrnt.com/blog/2023-02-25-run-terminusdb-on-windows-with-docker/](https://terminusdb.com/docs/install-terminusdb-docker-windows/)).
+> If you're installing TerminusDB on Windows with Docker, follow the comprehensive guide for [TerminusDB on Windows with Docker](https://terminusdb.com/docs/install-terminusdb-docker-windows/?utm_source=github_terminusdb).
 
-You can also install TerminusDB from [Source Code](https://terminusdb.com/docs/install-terminusdb-from-source-code).
+You can also install TerminusDB from [Source Code](https://terminusdb.com/docs/install-terminusdb-from-source-code/?utm_source=github_terminusdb).
 
 ## Usage
 
 ### Quick Start with CLI
 
-Once installed, you can start using TerminusDB immediately. Here's a simple example creating a person with friends (or use the [Manual and more in-depth 15-minutes Getting Started Guide](https://terminusdb.com/docs/first-15-minutes/)):
+Once installed, you can start using TerminusDB immediately. Here's a simple example creating a person with friends (or use the [Manual and more in-depth 15-minutes Getting Started Guide](https://terminusdb.com/docs/first-15-minutes/?utm_source=github_terminusdb)):
 
 ```shell
 terminusdb db create admin/example1
@@ -88,11 +88,11 @@ EOF
 
 ### Key Resources
 
-- **[What is TerminusDB](https://terminusdb.com/docs/terminusdb-explanation/)**: Why TerminusDB is a unique Graph Database
-- **[Getting Started Guide](https://terminusdb.com/docs/get-started/)**: Complete onboarding tutorial
-- **[Document API](https://terminusdb.com/docs/document-insertion)**: Working with JSON documents
-- **[GraphQL Guide](https://terminusdb.com/docs/graphql-basics)**: Query your knowledge graph with GraphQL
-- **[WOQL](https://terminusdb.com/docs/what-is-datalog/)**: Web Object Query Language fundamentals
+- **[What is TerminusDB](https://terminusdb.com/docs/terminusdb-explanation/?utm_source=github_terminusdb)**: Why TerminusDB is a unique Graph Database
+- **[Getting Started Guide](https://terminusdb.com/docs/get-started/?utm_source=github_terminusdb)**: Complete onboarding tutorial
+- **[Document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb)**: Working with JSON documents
+- **[GraphQL Guide](https://terminusdb.com/docs/graphql-basics/?utm_source=github_terminusdb)**: Query your knowledge graph with GraphQL
+- **[WOQL](https://terminusdb.com/docs/what-is-datalog/?utm_source=github_terminusdb)**: Web Object Query Language fundamentals
 - **[Release Notes](docs/RELEASE_NOTES.md)**: Latest changes and version history
 - **[TerminusDB Enterprise]()**: Full JSON-LD, Turtle, and RDF/XML documents, enterprise features, very fast commit history queries, higher write performance, clustering, API for data product backup and restore (beyond command line tools) 
 
@@ -120,21 +120,21 @@ TerminusDB provides official client libraries for multiple languages:
 
 [TerminusDB 12](https://github.com/terminusdb/terminusdb/releases/tag/v12.0.7) is maintained by the Gettier team and used in production today by many organizations. Now engineered for financial and industrial use cases with high precision math, temporal reasoning, and enterprise support. Version 12 additions by the [Gettier](https://gettier.ai?utm_source=github_terminusdb) team include:
 
-- **[Allen Integer Algebra and Temporal Reasoning](https://terminusdb.com/docs/woql-interval-algebra/)**: Support for temporal reasoning and storage of XSD time datatypes including temporal interval classification, storage and life cycle management with datalog reasoning
-- **[Range Queries over Succinct Data](https://terminusdb.com/docs/woql-triple-slice/)**: Extremely fast range queries with constant time retrieval over arbitrary size ordered data, which is great for knowledge graph processing over timestamp, numeric, and interval ranges; with strong temporal reasoning and classification
-- **[Raw JSON support](https://terminusdb.com/docs/raw-json/)**: Raw JSON support for documents where each object is only stored once (deduplicated) with unlimited size (seen up to 100mb JSON document loads)
-- **[JSON Git-for-Data (Linked Data)](https://terminusdb.com/docs/git-for-data-reference/)**: Git for data for JSON, JSON-LD, XML and Turtle documents with schema control (and also for deduplicated raw JSON documents)
-- **[REST API](https://terminusdb.com/docs/rest-api)**: Use REST API as a proper graph query language with deep link discovery, path queries and linked data
-- **[Arbitrary Precision xsd:decimal](https://terminusdb.com/docs/xsd-data-types/#xsd-decimal)**: Arbitrary rational precision xsd:decimal mathematics, including high precision JSON decimals over the wire for JSON, GraphQL and WOQL, see [ISO/IEC 21778:2017](https://www.iso.org/standard/71616.html)
-- **[GraphQL Support](https://terminusdb.com/docs/graphql-basics)**: Use GraphQL as a proper graph query language with deep link discovery and path queries
-- **[WOQL Datalog](https://terminusdb.com/docs/what-is-datalog)**: Use WOQL as a goal-seeking problem-solving toolbox, complete with triples across and within documents, path queries and variables unification
-- **[Schema Constraints](https://terminusdb.com/docs/schema-reference-guide/)**: Use schema constraints to enforce data quality and consistency, including for advanced typing
+- **[Allen Integer Algebra and Temporal Reasoning](https://terminusdb.com/docs/woql-interval-algebra/?utm_source=github_terminusdb)**: Support for temporal reasoning and storage of XSD time datatypes including temporal interval classification, storage and life cycle management with datalog reasoning
+- **[Range Queries over Succinct Data](https://terminusdb.com/docs/woql-triple-slice/?utm_source=github_terminusdb)**: Extremely fast range queries with constant time retrieval over arbitrary size ordered data, which is great for knowledge graph processing over timestamp, numeric, and interval ranges; with strong temporal reasoning and classification
+- **[Raw JSON support](https://terminusdb.com/docs/raw-json/?utm_source=github_terminusdb)**: Raw JSON support for documents where each object is only stored once (deduplicated) with unlimited size (seen up to 100mb JSON document loads)
+- **[JSON Git-for-Data (Linked Data)](https://terminusdb.com/docs/git-for-data-reference/?utm_source=github_terminusdb)**: Git for data for JSON, JSON-LD, XML and Turtle documents with schema control (and also for deduplicated raw JSON documents)
+- **[REST API](https://terminusdb.com/docs/rest-api/?utm_source=github_terminusdb)**: Use REST API as a proper graph query language with deep link discovery, path queries and linked data
+- **[Arbitrary Precision xsd:decimal](https://terminusdb.com/docs/xsd-data-types/?utm_source=github_terminusdb#xsd-decimal)**: Arbitrary rational precision xsd:decimal mathematics, including high precision JSON decimals over the wire for JSON, GraphQL and WOQL, see [ISO/IEC 21778:2017](https://www.iso.org/standard/71616.html)
+- **[GraphQL Support](https://terminusdb.com/docs/graphql-basics/?utm_source=github_terminusdb)**: Use GraphQL as a proper graph query language with deep link discovery and path queries
+- **[WOQL Datalog](https://terminusdb.com/docs/what-is-datalog/?utm_source=github_terminusdb)**: Use WOQL as a goal-seeking problem-solving toolbox, complete with triples across and within documents, path queries and variables unification
+- **[Schema Constraints](https://terminusdb.com/docs/schema-reference-guide/?utm_source=github_terminusdb)**: Use schema constraints to enforce data quality and consistency, including for advanced typing
 - **`@unfoldable` Documents**: Unfold subdocuments within a frame to add all relevant data in one place
 - **`@shared` Documents with arbitrary IRI**: Load documents with arbitrary IRIs with cascading delete graph semantics
 - **`@metadata` Support**: Include additional metadata in document frames, including Markdown-formatted data
 ## Documentation
 
-Full documentation is available at **[https://terminusdb.com/docs](https://terminusdb.com/docs/get-started-with-terminusdb/)**.
+Full documentation is available at **[https://terminusdb.com/docs](https://terminusdb.com/docs/get-started-with-terminusdb/?utm_source=github_terminusdb)**.
 
 ## Contributing
 
