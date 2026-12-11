@@ -33,8 +33,6 @@ TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic kn
 
 ### Join the community
 
-If this looks cool, please **star our repo** ⭐.
-
 Curious for more? Join the community with fellow graph builders on **[Discord](https://discord.gg/yTJKAma)**.
 
 ## Getting Started
@@ -183,8 +181,17 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 
 ## Community
 
-- ⭐ **Star the repo** so you can find it again.
 - 💬 **Join us on [Discord](https://discord.gg/yTJKAma)** to ask questions and share what you build.
+
+## Star History
+
+<a href="https://www.star-history.com/dietrichgebert/ponytail#history">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DietrichGebert/ponytail&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DietrichGebert/ponytail&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
+ </picture>
+</a>
 
 ## License and copyright
 
