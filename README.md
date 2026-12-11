@@ -185,10 +185,10 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 
 ## Star History
 
-<a href="https://www.star-history.com/dietrichgebert/ponytail#history">
+<a href="https://www.star-history.com/terminusdb/terminusdb#history">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=DietrichGebert/ponytail&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=DietrichGebert/ponytail&type=Date" />
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
  </picture>
 </a>
