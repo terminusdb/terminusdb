@@ -31,10 +31,6 @@ TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic kn
 - **Goal seeking**: Built in unification, path queries, and a datalog logic engine
 - **Time-Travel Queries**: Query any state of the database at any historical commit
 
-### Join the community
-
-Curious for more? Join the community with fellow graph builders on **[Discord](https://discord.gg/yTJKAma)**.
-
 ## Getting Started
 
 The easiest way to install TerminusDB as a developer is to run the 12.1 release candidate with vectorsearch using [docker-compose](vectorsearch/docker-compose.yml). Then connect to the [admin panel on localhost:6363](http://localhost:6363). Or, follow the [10-minutes docker getting started manual](https://terminusdb.com/docs/get-started/?utm_source=github_terminusdb) with the latest [Docker TerminusDB Image](https://hub.docker.com/r/terminusdb/terminusdb-server). TerminusDB can be installed locally using [Snap](https://snapcraft.io/terminusdb) as both git-for-data client and server to perform push and pull. Docker brings the server component, and snap both the ability to try TerminusDB on the command line and to serve requests on `:6363`, for example for ML/Ops and AI use cases requiring deterministic symbolic AI processing, local vector search and processing JSON as a graph.
@@ -179,9 +175,13 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 
 <a href="https://trendshift.io/repositories/125203?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-125203" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/125203/monthly?language=Prolog" alt="terminusdb/terminusdb | #1 Prolog Repository Of The Month on Trendshift" width="250" height="55"/></a>
 
-## Community
+### Join the community
 
-- 💬 **Join us on [Discord](https://discord.gg/yTJKAma)** to ask questions and share what you build.
+The TerminusDB community hangs out on **[Discord](https://discord.gg/yTJKAma)**.
+
+## License and copyright
+
+Copyright (c) 2026 [Gettier](https://gettier.ai). TerminusDB is licensed under the **Apache License 2.0**.
 
 ## Star History
 
@@ -192,12 +192,3 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
  </picture>
 </a>
-
-## License and copyright
-
-Copyright (c) 2026 [Gettier](https://gettier.ai). TerminusDB is licensed under the **Apache License 2.0**.
-
-You may obtain a copy of the license at: http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
-
