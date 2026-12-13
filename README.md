@@ -15,13 +15,24 @@
 [![Native Build](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml/badge.svg?branch=main&event=push)](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml)
 [![Docker Build](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml/badge.svg?branch=main)](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml)
 
+
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
-**TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
+Traditional labelled property and RDF knowledge graphs are way too hard to understand for the rest of us because it uses specialized protocols.
 
-TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb). It's designed as a system of record, making data management collaborative, versioned, and queryable.
+TerminusDB is a powerful and easy to learn knowledge graph database with version control that uses the plain JSON and HTTP you already know. Store one JSON document at a time.
+
+Use the simple JSON document API, and get automatic GraphQL, Full Text Search, Vector Search and complete git-like Version Control for your graph data.
+
+Instead of complicated graph theory and language, stitch together the JSON documents you already have into an RDF knowledge graph. And get all the fancy RDF, JSON-LD and more as a byproduct underneath, with or without schema!
+
+TerminusDB allows you to easily link JSON and JSON-LD documents into a graph through the powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb), and embed every document directly with vector and full text search using [automatic embeddings](https://terminusdb.com/docs/versioned-search-embedded/?utm_source=github_terminusdb).
+
+TerminusDB is designed to work as a database system of record (ACID compliant), making data management collaborative, versioned, and queryable.
 
 ### Key Features
+
+**TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
 
 - **Revision Control**: Commits for every update — track changes over time
 - **JSON Diff and Patch**: Differences between commits can be applied as patches
@@ -178,6 +189,8 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 ### Join the community
 
 The TerminusDB community hangs out on **[Discord](https://discord.gg/yTJKAma)**.
+
+Find TerminusDB useful? Give us a GitHub star ⭐
 
 ## License and copyright
 
