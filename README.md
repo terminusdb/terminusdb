@@ -18,13 +18,13 @@
 
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
-Traditional labelled property and RDF knowledge graphs are way too hard to understand for the rest of us because it uses specialized protocols.
+Traditional labelled property and RDF knowledge graphs are way hard to understand for the rest of us because they don't process like objects do in our software.
 
-TerminusDB is a powerful and easy to learn knowledge graph database with version control that uses the plain JSON and HTTP you already know. Store one JSON document at a time.
+TerminusDB is a powerful and easy to learn knowledge graph database with version control that uses the plain JSON and HTTP protocols you already know. Store one JSON document at a time.
 
-Use the simple JSON document API, and get automatic GraphQL, Full Text Search, Vector Search and complete git-like Version Control for your graph data.
+Use the simple JSON document API. Get automatic GraphQL, Full Text Search, Vector Search and complete git-like Version Control for your graph data.
 
-Instead of complicated graph theory and language, stitch together the JSON documents you already have into an RDF knowledge graph. And get all the fancy RDF, JSON-LD and more as a byproduct underneath, with or without schema!
+Instead of complicated graph theory and language, stitch together the JSON documents you already have, into a knowledge graph. And get all the fancy RDF, JSON-LD and more as a byproduct underneath, with or without schema! TerminusDB handles all the complicated stuff for you.
 
 TerminusDB allows you to easily link JSON and JSON-LD documents into a graph through the powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb), and embed every document directly with vector and full text search using [automatic embeddings](https://terminusdb.com/docs/versioned-search-embedded/?utm_source=github_terminusdb).
 
