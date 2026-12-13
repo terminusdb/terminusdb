@@ -35,6 +35,7 @@ TerminusDB is designed to work as a database system of record (ACID compliant), 
 **TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
 
 - **Revision Control**: Commits for every update — track changes over time
+- **Vector Search**: Automatic templated embeddings and vectorization from your JSON documents
 - **JSON Diff and Patch**: Differences between commits can be applied as patches
 - **Push/Pull/Clone**: Communicate diffs between nodes using familiar git-like operations
 - **Document + Knowledge Graph**: Link JSON documents in a knowledge graph using JSON-LD
