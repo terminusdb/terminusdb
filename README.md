@@ -190,7 +190,7 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 
 The TerminusDB community hangs out on **[Discord](https://discord.gg/yTJKAma)**.
 
-Find TerminusDB useful? Give us a GitHub star ⭐
+Find TerminusDB useful? Your GitHub star helps others find the project more easily ⭐
 
 ## License and copyright
 
