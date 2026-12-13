@@ -15,27 +15,33 @@
 [![Native Build](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml/badge.svg?branch=main&event=push)](https://github.com/terminusdb/terminusdb/actions/workflows/native-build.yml)
 [![Docker Build](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml/badge.svg?branch=main)](https://github.com/terminusdb/terminusdb/actions/workflows/docker-images-publish.yml)
 
+
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
-**TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
+Traditional labelled property and RDF knowledge graphs are way hard to understand for the rest of us because they don't process like objects do in our software.
 
-TerminusDB allows you to easily link JSON and JSON-LD documents in a semantic knowledge graph through a powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb). It's designed as a system of record, making data management collaborative, versioned, and queryable.
+TerminusDB is a powerful and easy to learn knowledge graph database with version control that uses the plain JSON and HTTP protocols you already know. Store one JSON document at a time.
+
+Use the simple JSON document API. Get automatic GraphQL, Full Text Search, Vector Search and complete git-like Version Control for your graph data.
+
+Instead of complicated graph theory and language, stitch together the JSON documents you already have, into a knowledge graph. And get all the fancy RDF, JSON-LD and more as a byproduct underneath, with or without schema! TerminusDB handles all the complicated stuff for you.
+
+TerminusDB allows you to easily link JSON and JSON-LD documents into a graph through the powerful [document API](https://terminusdb.com/docs/document-insertion/?utm_source=github_terminusdb), and embed every document directly with vector and full text search using [automatic embeddings](https://terminusdb.com/docs/versioned-search-embedded/?utm_source=github_terminusdb).
+
+TerminusDB is designed to work as a database system of record (ACID compliant), making data management collaborative, versioned, and queryable.
 
 ### Key Features
 
+**TerminusDB is the open-source knowledge graph database with git-like version control for graphs and vectors. Branch, merge, diff and hybrid search any commit.**
+
 - **Revision Control**: Commits for every update — track changes over time
+- **Vector Search**: Automatic templated embeddings and vectorization from your JSON documents
 - **JSON Diff and Patch**: Differences between commits can be applied as patches
 - **Push/Pull/Clone**: Communicate diffs between nodes using familiar git-like operations
 - **Document + Knowledge Graph**: Link JSON documents in a knowledge graph using JSON-LD
 - **Multimodal**: Support for REST API, GraphQL, WOQL and using RDF semantics
 - **Goal seeking**: Built in unification, path queries, and a datalog logic engine
 - **Time-Travel Queries**: Query any state of the database at any historical commit
-
-### Join the community
-
-If this looks cool, please **star our repo** ⭐.
-
-Curious for more? Join the community with fellow graph builders on **[Discord](https://discord.gg/yTJKAma)**.
 
 ## Getting Started
 
@@ -181,16 +187,22 @@ Found a bug? Have a feature request? Please [open an issue](https://github.com/t
 
 <a href="https://trendshift.io/repositories/125203?utm_source=trendshift-badge&utm_medium=badge&utm_campaign=badge-trendshift-125203" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/125203/monthly?language=Prolog" alt="terminusdb/terminusdb | #1 Prolog Repository Of The Month on Trendshift" width="250" height="55"/></a>
 
-## Community
+### Join the community
 
-- ⭐ **Star the repo** so you can find it again.
-- 💬 **Join us on [Discord](https://discord.gg/yTJKAma)** to ask questions and share what you build.
+The TerminusDB community hangs out on **[Discord](https://discord.gg/yTJKAma)**.
+
+Find TerminusDB useful? Your GitHub star helps others find the project more easily ⭐
 
 ## License and copyright
 
 Copyright (c) 2026 [Gettier](https://gettier.ai). TerminusDB is licensed under the **Apache License 2.0**.
 
-You may obtain a copy of the license at: http://www.apache.org/licenses/LICENSE-2.0
+## Star History
 
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
-
+<a href="https://www.star-history.com/terminusdb/terminusdb#history">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=terminusdb/terminusdb&type=Date" />
+ </picture>
+</a>
