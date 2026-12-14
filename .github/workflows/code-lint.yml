@@ -3,7 +3,7 @@ name: Lint
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, 12.0-series ]
     paths:
       - 'src/**'
       - 'docs/**'      
@@ -16,7 +16,7 @@ jobs:
 
   swipl:
     name: SWI-Prolog
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -60,7 +60,7 @@ jobs:
 
   clippy:
     name: Rust Clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository

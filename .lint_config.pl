@@ -85,6 +85,7 @@ ignore_module("$terminus_store").
 % --- ignore_file/1 ---
 
 ignore_file("./src/library").
+ignore_file("./src/rust/target").
 ignore_file("./x").
 
 :- if(\+ getenv("TERMINUSDB_ENTERPRISE", true)).

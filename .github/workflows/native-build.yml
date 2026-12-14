@@ -18,12 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            swipl_release: 10.0.2
+          - os: ubuntu-24.04
+            swipl_release: 11.0.2
           - os: macos-latest
-            swipl_release: 10.0.2
-#            - os: ubuntu-latest
-#            swipl_release: 10.0.2
+            swipl_release: 11.0.2
+#            - os: ubuntu-24.04
+#            swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
 
@@ -128,12 +128,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            swipl_release: 10.0.2
+          - os: ubuntu-24.04
+            swipl_release: 11.0.2
           - os: macos-latest
-            swipl_release: 10.0.2
-#            - os: ubuntu-latest
-#            swipl_release: 10.0.2
+            swipl_release: 11.0.2
+#            - os: ubuntu-24.04
+#            swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
 
@@ -215,12 +215,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            swipl_release: 10.0.2
+          - os: ubuntu-24.04
+            swipl_release: 11.0.2
           - os: macos-latest
-            swipl_release: 10.0.2
-#            - os: ubuntu-latest
-#            swipl_release: 10.0.2
+            swipl_release: 11.0.2
+#            - os: ubuntu-24.04
+#            swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
 
@@ -334,10 +334,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            swipl_release: 10.0.2
+          - os: ubuntu-24.04
+            swipl_release: 11.0.2
           - os: macos-latest
-            swipl_release: 10.0.2
+            swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
 

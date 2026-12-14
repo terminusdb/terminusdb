@@ -44,6 +44,7 @@
 :- reexport(core(util/syntax)).
 :- use_module(library(pcre)).
 :- use_module(library(apply)).
+:- use_module(library(debug), [assertion/1]).
 :- use_module(library(lists), [reverse/2]).
 :- use_module(library(sort)).
 :- use_module(core(util)).
@@ -719,7 +720,8 @@ storage_object(value(Val,T),Rational^^T) :-
         string_decimal_to_rational(S, Rational)
     ;   throw(error(type_error(decimal_value, Val), _))
     ).
-storage_object(value(S,T),S^^T).
+storage_object(value(S,T),S^^T) :-
+    !.
 storage_object(id(Id),id(Id)).
 storage_object(node(S),O) :-
     (   nonvar(O)
@@ -984,5 +986,12 @@ test(bool, []) :-
 
 test(double, []) :-
     literal_to_turtle(33.4^^'http://www.w3.org/2001/XMLSchema#double', literal(type('http://www.w3.org/2001/XMLSchema#double','33.4'))).
+
+test(storage_object_typed_literal_deterministic, []) :-
+    choice_points(Before),
+    storage_object(value("x", 'http://www.w3.org/2001/XMLSchema#string'), Value^^_),
+    choice_points(After),
+    assertion(Value == "x"),
+    assertion(After =:= Before).
 
 :- end_tests(turtle_literal_marshalling).
