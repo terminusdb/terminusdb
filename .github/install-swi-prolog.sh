@@ -104,11 +104,15 @@ do_install() {
       PATH="/opt/swipl/usr/bin:$PATH"
       export SWI_HOME_DIR=/opt/swipl/usr/lib/swipl
       export LD_LIBRARY_PATH=/opt/swipl/usr/lib/swipl/lib/x86_64-linux
-      echo "/opt/swipl/usr/bin" >> "$GITHUB_PATH"
-      {
-        echo "SWI_HOME_DIR=/opt/swipl/usr/lib/swipl"
-        echo "LD_LIBRARY_PATH=/opt/swipl/usr/lib/swipl/lib/x86_64-linux"
-      } >> "$GITHUB_ENV"
+      if [ -n "${GITHUB_PATH:-}" ]; then
+        echo "/opt/swipl/usr/bin" >> "$GITHUB_PATH"
+      fi
+      if [ -n "${GITHUB_ENV:-}" ]; then
+        {
+          echo "SWI_HOME_DIR=/opt/swipl/usr/lib/swipl"
+          echo "LD_LIBRARY_PATH=/opt/swipl/usr/lib/swipl/lib/x86_64-linux"
+        } >> "$GITHUB_ENV"
+      fi
       SWI_HOME_DIR=/opt/swipl/usr/lib/swipl \
         LD_LIBRARY_PATH=/opt/swipl/usr/lib/swipl/lib/x86_64-linux \
         "/opt/swipl/usr/bin/swipl" --version || die "swipl command not found"
