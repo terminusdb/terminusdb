@@ -17,7 +17,7 @@ parse_param() {
       [ "${RUNNER_OS:-}" = "macOS" ] || die "Unsupported: '$release' on '${RUNNER_OS:-}'"
       ;;
     *.*.*)
-      [ "$RUNNER_OS" = "Linux" ] || [ "$RUNNER_OS" = "macOS" ] || die "Unsupported: '$release' on '$RUNNER_OS'"
+      [ "${RUNNER_OS:-}" = "Linux" ] || [ "${RUNNER_OS:-}" = "macOS" ] || die "Unsupported: '$release' on '${RUNNER_OS:-}'"
       ;;
     *)
       die "Unexpected argument: '$release'"
@@ -25,16 +25,15 @@ parse_param() {
   esac
 }
 
-# Homebrew's current swi-prolog formula installs SWI-Prolog 11. Load the pinned
-# 10.0 recipe into a local tap so Homebrew pours the matching bottle into a
-# normal prefix; saved states can stay standalone.
+# Load the pinned SWI-Prolog recipe into a local tap so Homebrew pours the
+# matching bottle into a normal prefix; saved states can stay standalone.
 install_macos_release() {
   local release="${1-}"
-  [ "$release" = "10.0.2" ] || die "Unsupported macOS SWI-Prolog release: '$release'"
+  [ "$release" = "11.0.2" ] || die "Unsupported macOS SWI-Prolog release: '$release'"
 
-  local formula_revision="89fc67a7d3f12962f3eddfb6b56ccb02d4c4be08"
+  local formula_revision="84174b76903c9c746eb6c4c8aa7d70c1f4bdd78e"
   local formula_url="https://raw.githubusercontent.com/Homebrew/homebrew-core/${formula_revision}/Formula/s/swi-prolog.rb"
-  local tap="terminusdb/swi-prolog-10"
+  local tap="terminusdb/swi-prolog-11"
   local tap_path bin_dir
 
   command -v brew >/dev/null || die "Homebrew is required to install SWI-Prolog on macOS"
@@ -65,7 +64,7 @@ do_install() {
   local release="${1-}"
   case "$release" in
     *.*.*)
-      if [ "$RUNNER_OS" = "macOS" ]; then
+      if [ "${RUNNER_OS:-}" = "macOS" ]; then
         install_macos_release "$release"
         return
       fi
@@ -102,6 +101,9 @@ do_install() {
       sudo mkdir -p /opt/swipl
       sudo docker cp "${cid}":/usr /opt/swipl/usr
       docker rm "${cid}"
+      PATH="/opt/swipl/usr/bin:$PATH"
+      export SWI_HOME_DIR=/opt/swipl/usr/lib/swipl
+      export LD_LIBRARY_PATH=/opt/swipl/usr/lib/swipl/lib/x86_64-linux
       echo "/opt/swipl/usr/bin" >> "$GITHUB_PATH"
       {
         echo "SWI_HOME_DIR=/opt/swipl/usr/lib/swipl"
