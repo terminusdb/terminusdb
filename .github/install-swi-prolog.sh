@@ -30,14 +30,6 @@ do_install() {
       sudo apt-get update
       sudo apt-get install -y software-properties-common python3-launchpadlib
       sudo apt-add-repository -y "ppa:swi-prolog/$release"
-      # Launchpad can advertise an empty amd64v3 index for a PPA whose packages are amd64.
-      if apt-config dump | grep -q '^APT::Architecture-Variants.*amd64v3'; then
-        for sources_file in /etc/apt/sources.list.d/*.sources; do
-          [ -e "$sources_file" ] || continue
-          grep -q '^URIs:.*swi-prolog' "$sources_file" || continue
-          sudo sed -i '/^URIs:.*swi-prolog/a Architectures: amd64' "$sources_file"
-        done
-      fi
       sudo apt-get update
       sudo apt-get install -y swi-prolog
       [ "$(which swipl)" = "/usr/bin/swipl" ] || die "swipl command not found"
