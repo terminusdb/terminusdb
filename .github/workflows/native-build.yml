@@ -12,15 +12,17 @@ env:
 
 jobs:
   build:
-    name: "Build"
+    name: "Build (${{ matrix.platform }})"
     strategy:
       # Run all jobs even when some jobs fail.
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: ubuntu
             swipl_release: 11.0.2
           - os: macos-latest
+            platform: macos
             swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
@@ -121,7 +123,7 @@ jobs:
             src/rust/.last-dist
 
   unit-tests:
-    name: "Unit Tests"
+    name: "Unit Tests (${{ matrix.platform }})"
     needs: build
     strategy:
       # Run all jobs even when some jobs fail.
@@ -129,8 +131,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: ubuntu
             swipl_release: 11.0.2
           - os: macos-latest
+            platform: macos
             swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
@@ -207,7 +211,7 @@ jobs:
         run: make test
 
   inter-tests:
-    name: "Integration Tests"
+    name: "Integration Tests (${{ matrix.platform }})"
     needs: build
 
     strategy:
@@ -216,8 +220,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: ubuntu
             swipl_release: 11.0.2
           - os: macos-latest
+            platform: macos
             swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
@@ -326,7 +332,7 @@ jobs:
   # The cli-*.js suites run on their own runners so the ~18 files
   # parallelise (MOCHA_PARALLEL) without lengthening the main suite.
   cli-tests:
-    name: "CLI Tests"
+    name: "CLI Tests (${{ matrix.platform }})"
     needs: build
 
     strategy:
@@ -335,8 +341,10 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: ubuntu
             swipl_release: 11.0.2
           - os: macos-latest
+            platform: macos
             swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
