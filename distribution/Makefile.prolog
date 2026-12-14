@@ -31,6 +31,7 @@ else
 endif
 
 SWIPL = LANG=C.UTF-8 $(SWIPL_DIR)swipl
+TERMINUSDB_LOG_LEVEL ?= ERROR
 TARGET := terminusdb
 RUST_TARGET := src/rust/librust.$(DYLIB_EXT)
 
@@ -79,11 +80,11 @@ i: $(RUST_TARGET)
 .PHONY: test
 test: $(RUST_TARGET)
 ifdef SUITE
-	$(SWIPL) \
+	TERMINUSDB_LOG_LEVEL=$(TERMINUSDB_LOG_LEVEL) $(SWIPL) \
 	  -g '(run_tests($(SUITE)) -> halt(0) ; halt(1))' \
 	  -f src/interactive.pl
 else
-	$(SWIPL) \
+	TERMINUSDB_LOG_LEVEL=$(TERMINUSDB_LOG_LEVEL) $(SWIPL) \
 	  -g '(run_tests -> halt(0) ; halt(1))' \
 	  -f src/interactive.pl
 endif

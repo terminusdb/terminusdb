@@ -36,6 +36,7 @@
 :- reexport(core(util/syntax)).
 :- use_module(library(pcre)).
 :- use_module(library(apply)).
+:- use_module(library(debug), [assertion/1]).
 :- use_module(library(lists), [reverse/2]).
 :- use_module(library(sort)).
 :- use_module(core(util)).
