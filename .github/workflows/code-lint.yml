@@ -3,7 +3,7 @@ name: Lint
 
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ main, 12.0-series ]
     paths:
       - 'src/**'
       - 'docs/**'      

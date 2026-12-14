@@ -2,9 +2,9 @@ name: Native Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 12.0-series ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 12.0-series ]
   workflow_dispatch:
 
 jobs:
