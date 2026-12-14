@@ -15,11 +15,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             swipl_release: stable
           - os: macos-latest
             swipl_release: homebrew
-#            - os: ubuntu-latest
+#            - os: ubuntu-24.04
 #            swipl_release: devel
 
     runs-on: ${{ matrix.os }}
@@ -96,11 +96,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             swipl_release: stable
           - os: macos-latest
             swipl_release: homebrew
-#            - os: ubuntu-latest
+#            - os: ubuntu-24.04
 #            swipl_release: devel
 
     runs-on: ${{ matrix.os }}
