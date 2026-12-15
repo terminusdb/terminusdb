@@ -161,7 +161,7 @@ dump_turtle_graph(Context,String) :-
         string(String),
         (   current_output(Stream),
             dict_pairs(Prefixes2, _, Pairs),
-            exclude([X-_]>>member(X,['@schema','@base','@type']), Pairs, Prefix_String_List),
+            exclude([X-_]>>sub_atom(X,0,1,_, '@'), Pairs, Prefix_String_List),
             maplist([P-V,P-A]>>atom_string(A,V), Prefix_String_List, Prefix_List),
             graph_to_turtle(Base, Prefix_List, Graph, Stream)
         )

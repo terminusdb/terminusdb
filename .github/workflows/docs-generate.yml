@@ -53,14 +53,14 @@ jobs:
     needs: check
     if: ${{ github.event_name == 'push' && needs.check.outputs.changed == 'true' }}
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Install swi-prolog 
-        run: ./.github/install-swi-prolog.sh 10.0.2
+        run: ./.github/install-swi-prolog.sh 11.0.2
 
       - name: Checkout tus
         uses: actions/checkout@v7

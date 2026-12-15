@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 
-ARG SWIPL_VERSION=10.0.2
+ARG SWIPL_VERSION=11.0.2
 ARG DIST=community
 ARG SKIP_TESTS=false
 # No defaults: the UI pins live in UI_VERSIONS and are passed via --build-arg
@@ -48,12 +48,13 @@ RUN sed -i '/^#.*swipl = {/d; s|^swipl = {.*}|swipl = {path="/app/swipl-rs/swipl
 FROM rust_builder_base AS rust_builder_community
 ARG CARGO_NET_GIT_FETCH_WITH_CLI=true
 ARG SKIP_TESTS=false
-RUN make DIST=community && ([ "$SKIP_TESTS" = "true" ] || (cd src/rust && cargo swipl test --release))
+# Pass DIST in the environment: a make command-line variable enters MAKEFLAGS and breaks nested cargo/jemalloc make.
+RUN DIST=community make && ([ "$SKIP_TESTS" = "true" ] || (cd src/rust && cargo swipl test --release))
 
 # Build the enterprise dylib.
 FROM rust_builder_base AS rust_builder_enterprise
 COPY terminusdb-enterprise/rust terminusdb-enterprise/rust/
-RUN make DIST=enterprise
+RUN DIST=enterprise make
 
 # Build the ${DIST} dylib.
 FROM rust_builder_${DIST} AS rust_builder
@@ -111,7 +112,7 @@ FROM base AS base_community
 ARG SKIP_TESTS=false
 COPY --from=rust_builder /app/rust/src/rust/librust.so src/rust/
 RUN set -eux; \
-    make DIST=community; \
+    DIST=community make; \
     [ "$SKIP_TESTS" = "true" ] || make test
 
 # Build the enterprise executable.
@@ -120,7 +121,7 @@ ARG SKIP_TESTS=false
 COPY --from=rust_builder /app/rust/src/rust/librust.so src/rust/
 COPY terminusdb-enterprise/prolog terminusdb-enterprise/prolog/
 RUN set -eux; \
-    make DIST=enterprise; \
+    DIST=enterprise make; \
     [ "$SKIP_TESTS" = "true" ] || make test
 
 FROM swipl_minimal AS min_community

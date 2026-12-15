@@ -1,6 +1,6 @@
 DIST ?= community
 # Default was 9.2.9
-SWIPL_VERSION ?= 10.0.2
+SWIPL_VERSION ?= 11.0.2
 
 # Embedded web UI versions (tdb-admin / tdb-data) are pinned in UI_VERSIONS,
 # the single source of truth also read by CI — see docs/release-steps.md.

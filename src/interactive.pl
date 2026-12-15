@@ -9,6 +9,9 @@
 :- use_foreign_library(foreign(librust)).
 :- use_module(config(terminus_config)).
 
+% Keep embedded test-server startup notices out of unit-test output.
+user:message_hook(httpd_started_server(_, _), informational, _).
+
 :- if(is_enterprise).
 :- use_module(enterprise(init_enterprise)).
 :- endif.

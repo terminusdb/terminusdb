@@ -2,7 +2,7 @@
 
 # Community-only Docker build.
 # Set the swipl version by argument (see Makefile for the default!)
-ARG SWIPL_VERSION=10.0.2
+ARG SWIPL_VERSION=11.0.2
 ARG SKIP_TESTS=false
 # No defaults: the UI pins live in UI_VERSIONS and are passed via --build-arg
 # by 'make docker' and CI.
@@ -70,7 +70,7 @@ COPY src/rust src/rust/
 COPY builtin_plugins/assets builtin_plugins/assets/
 # TERMINUSDB_ENABLE_OPTIMIZER=false keeps the in-build plunit runs
 # deterministic (probabilistic optimize/GC would otherwise fire mid-test).
-RUN TERMINUSDB_ENABLE_OPTIMIZER=false make DIST=community && \
+RUN TERMINUSDB_ENABLE_OPTIMIZER=false DIST=community make && \
     ([ "$SKIP_TESTS" = "true" ] || (cd src/rust && TERMINUSDB_ENABLE_OPTIMIZER=false cargo swipl test --release)) && \
     rm -rf src/rust/target
 RUN strip --strip-debug src/rust/librust.so
@@ -162,7 +162,7 @@ FROM base AS base_community
 ARG SKIP_TESTS=false
 COPY --from=rust_builder /app/rust/src/rust/librust.so src/rust/
 RUN set -eux; \
-    make DIST=community; \
+    DIST=community make; \
     [ "$SKIP_TESTS" = "true" ] || TERMINUSDB_ENABLE_OPTIMIZER=false make test
 
 FROM swipl_minimal AS min_community

@@ -1185,7 +1185,7 @@ test("empty", [fail]) :-
     open_string("  ", Stream),
     json_read_term_stream(Stream, _Term).
 
-test("not a stream", [error(domain_error(stream_or_alias,"not a stream"))]) :-
+test("not a stream", [error(domain_error(stream,"not a stream"))]) :-
     json_read_term_stream("not a stream", _Term).
 
 test("illegal", [error(syntax_error(json(illegal_json)))]) :-
