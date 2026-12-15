@@ -40,18 +40,40 @@ jobs:
               sleep(0.001),
               gc_loop.
 
-          stress_one(closed) :-
+          open_closed_batch(0, []) :- !.
+          open_closed_batch(N, [Stream|Streams]) :-
               open_string('0123456789abcdefghijklmnopqrstuvwxyz', Stream),
               get_code(Stream, _),
-              close(Stream).
-          stress_one(unclosed_json) :-
+              N1 is N - 1,
+              open_closed_batch(N1, Streams).
+
+          close_streams([]).
+          close_streams([Stream|Streams]) :-
+              close(Stream),
+              close_streams(Streams).
+
+          open_json_batch(0, []) :- !.
+          open_json_batch(N, [Stream|Streams]) :-
               open_string('{"name":"alice","values":[1,2,3,4,5],"nested":{"x":true,"y":null}}', Stream),
-              json_read(Stream, _Term).
+              json_read(Stream, _Term),
+              N1 is N - 1,
+              open_json_batch(N1, Streams).
+
+          release_json_batch(Batch) :-
+              open_json_batch(Batch, _),
+              garbage_collect,
+              garbage_collect_atoms.
+
+          stress_one(closed) :-
+              open_closed_batch(256, Streams),
+              close_streams(Streams).
+          stress_one(unclosed_json) :-
+              release_json_batch(64).
 
           stress(0, _) :- !.
           stress(N, Mode) :-
               stress_one(Mode),
-              (   N mod 250 =:= 0
+              (   N mod 10 =:= 0
               ->  garbage_collect, garbage_collect_atoms
               ;   true
               ),
@@ -64,7 +86,7 @@ jobs:
 
           spawn_workers(0, _, []) :- !.
           spawn_workers(N, Mode, [Thread|Threads]) :-
-              thread_create(worker(10000, Mode), Thread, []),
+              thread_create(worker(200, Mode), Thread, []),
               N1 is N - 1,
               spawn_workers(N1, Mode, Threads).
 
@@ -83,10 +105,10 @@ jobs:
               halt.
           PROLOG
 
-          for round in $(seq 1 20); do
+          for round in $(seq 1 50); do
             echo "== round $round =="
             log="round-${round}.log"
-            timeout 120 docker run --rm --platform linux/arm64 \
+            timeout 300 docker run --rm --platform linux/arm64 \
               -e MODE="$MODE" \
               -v "$PWD/repro.pl:/repro.pl:ro" \
               swipl:11.0.2 swipl -q -f /repro.pl 2>&1 | tee "$log"
