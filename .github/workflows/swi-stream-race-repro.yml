@@ -1,0 +1,97 @@
+name: SWI stream race repro
+
+on:
+  push:
+    branches:
+      - swipl-stream-race-repro
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  repro:
+    name: Stream race (${{ matrix.name }})
+    runs-on: ubuntu-22.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: closed-string
+            mode: closed
+          - name: unclosed-json
+            mode: unclosed_json
+    steps:
+      - name: Stress SWI stream registration
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          cat > repro.pl <<'PROLOG'
+          :- initialization(main, main).
+          :- use_module(library(http/json)).
+
+          mode(Mode) :-
+              getenv('MODE', Mode),
+              !.
+          mode(closed).
+
+          gc_loop :-
+              garbage_collect_atoms,
+              sleep(0.001),
+              gc_loop.
+
+          stress_one(closed) :-
+              open_string('0123456789abcdefghijklmnopqrstuvwxyz', Stream),
+              get_code(Stream, _),
+              close(Stream).
+          stress_one(unclosed_json) :-
+              open_string('{"name":"alice","values":[1,2,3,4,5],"nested":{"x":true,"y":null}}', Stream),
+              json_read(Stream, _Term).
+
+          stress(0, _) :- !.
+          stress(N, Mode) :-
+              stress_one(Mode),
+              (   N mod 250 =:= 0
+              ->  garbage_collect, garbage_collect_atoms
+              ;   true
+              ),
+              N1 is N - 1,
+              stress(N1, Mode).
+
+          worker(Iterations, Mode) :-
+              thread_get_message(start),
+              stress(Iterations, Mode).
+
+          spawn_workers(0, _, []) :- !.
+          spawn_workers(N, Mode, [Thread|Threads]) :-
+              thread_create(worker(10000, Mode), Thread, []),
+              N1 is N - 1,
+              spawn_workers(N1, Mode, Threads).
+
+          join_workers([]).
+          join_workers([Thread|Threads]) :-
+              thread_join(Thread, _),
+              join_workers(Threads).
+
+          main :-
+              mode(Mode),
+              thread_create(gc_loop, _, [detached(true)]),
+              spawn_workers(32, Mode, Threads),
+              forall(member(Thread, Threads), thread_send_message(Thread, start)),
+              join_workers(Threads),
+              format('completed~n'),
+              halt.
+          PROLOG
+
+          for round in $(seq 1 20); do
+            echo "== round $round =="
+            log="round-${round}.log"
+            timeout 120 docker run --rm --platform linux/arm64 \
+              -e MODE="$MODE" \
+              -v "$PWD/repro.pl:/repro.pl:ro" \
+              swipl:11.0.2 swipl -q -f /repro.pl 2>&1 | tee "$log"
+            if grep -Eq 'Race condition detected|unallocStream\(\): stream has context' "$log"; then
+              echo "::error::reproduced stream race in round $round"
+              exit 42
+            fi
+          done
