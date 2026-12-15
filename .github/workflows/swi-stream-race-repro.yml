@@ -16,11 +16,55 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: cross-lazy-json
-            mode: cross_lazy
-          - name: cross-direct-json
-            mode: cross_direct
+          - name: foreign-lazy-isolated
+            mode: foreign_lazy
+          - name: foreign-lazy-mixed
+            mode: foreign_mixed
     steps:
+      - name: Build foreign stream reproducer
+        run: |
+          set -euo pipefail
+          cat > streamread.c <<'C'
+          #include <SWI-Prolog.h>
+          #include <SWI-Stream.h>
+
+          #define SH_UNLOCKED 0x04
+          #define SH_INPUT    0x10
+          #define SH_NOPAIR   0x20
+
+          static foreign_t
+          read_stream_chars(term_t stream_term, term_t count_term)
+          { IOSTREAM *stream;
+            char buffer[4096];
+            size_t count = 0;
+            size_t n;
+
+            if ( !PL_get_stream(stream_term, &stream, SH_INPUT|SH_UNLOCKED|SH_NOPAIR) )
+              return FALSE;
+
+            while ( (n = Sfread(buffer, 1, sizeof(buffer), stream)) > 0 )
+              count += n;
+
+            PL_release_stream(stream);
+            return PL_unify_integer(count_term, (long)count);
+          }
+
+          install_t
+          install_streamread(void)
+          { PL_register_foreign("read_stream_chars", 2, read_stream_chars, 0);
+          }
+          C
+
+          cat > Dockerfile <<'DOCKER'
+          FROM swipl:11.0.2
+          RUN apt-get update \
+           && apt-get install -y --no-install-recommends gcc libc6-dev \
+           && rm -rf /var/lib/apt/lists/*
+          COPY streamread.c /tmp/streamread.c
+          RUN swipl-ld -shared -o /tmp/streamread /tmp/streamread.c
+          DOCKER
+          docker build -t swipl-stream-race-repro .
+
       - name: Stress SWI stream registration
         env:
           MODE: ${{ matrix.mode }}
@@ -28,12 +72,12 @@ jobs:
           set -euo pipefail
           cat > repro.pl <<'PROLOG'
           :- initialization(main, main).
-          :- use_module(library(http/json)).
+          :- use_foreign_library('/tmp/streamread').
 
           mode(Mode) :-
               getenv('MODE', Mode),
               !.
-          mode(cross_lazy).
+          mode(foreign_lazy).
 
           gc_loop :-
               garbage_collect_atoms,
@@ -46,12 +90,12 @@ jobs:
           attr_unify_hook(State, Value) :-
               State = lazy_input(Stream, Peek),
               (   var(Peek)
-              ->  catch(json_read(Stream, Term), _, Term = error),
-                  (   Term == error
+              ->  read_stream_chars(Stream, Count),
+                  (   Count =:= 0
                   ->  nb_setarg(2, State, []),
                       Value = []
                   ;   stream_to_lazy_docs(Stream, Rest),
-                      Result = [Term|Rest],
+                      Result = [document|Rest],
                       nb_linkarg(2, State, Result),
                       Value = Result
                   )
@@ -65,26 +109,28 @@ jobs:
           consume_lazy_all([_Term|Rest]) :-
               consume_lazy_all(Rest).
 
-          consume_direct(Stream) :-
-              json_read(Stream, _Term).
-
           cross_batch(_, 0, []) :- !.
-          cross_batch(cross_lazy, N, [Thread|Threads]) :-
+          cross_batch(foreign_lazy, N, [Thread|Threads]) :-
               open_string('{"name":"alice","values":[1,2,3,4,5],"nested":{"x":true,"y":null}}', Stream),
               stream_to_lazy_docs(Stream, Lazy),
               thread_create(consume_lazy(Lazy), Thread, []),
               N1 is N - 1,
-              cross_batch(cross_lazy, N1, Threads).
-          cross_batch(cross_direct, N, [Thread|Threads]) :-
-              open_string('{"name":"alice","values":[1,2,3,4,5],"nested":{"x":true,"y":null}}', Stream),
-              thread_create(consume_direct(Stream), Thread, []),
-              N1 is N - 1,
-              cross_batch(cross_direct, N1, Threads).
-
+              cross_batch(foreign_lazy, N1, Threads).
           join_batch([]).
           join_batch([Thread|Threads]) :-
               thread_join(Thread, _),
               join_batch(Threads).
+
+          churn(0) :- !.
+          churn(N) :-
+              open_string('0123456789abcdefghijklmnopqrstuvwxyz', Stream),
+              get_code(Stream, _),
+              close(Stream),
+              N1 is N - 1,
+              churn(N1).
+
+          stress_one(churn) :-
+              churn(256).
 
           stress_one(Mode) :-
               cross_batch(Mode, 8, Threads),
@@ -106,7 +152,12 @@ jobs:
 
           spawn_workers(0, _, []) :- !.
           spawn_workers(N, Mode, [Thread|Threads]) :-
-              thread_create(worker(50, Mode), Thread, []),
+              (   Mode == foreign_mixed,
+                  N mod 2 =:= 1
+              ->  WorkerMode = churn
+              ;   WorkerMode = foreign_lazy
+              ),
+              thread_create(worker(50, WorkerMode), Thread, []),
               N1 is N - 1,
               spawn_workers(N1, Mode, Threads).
 
@@ -131,7 +182,7 @@ jobs:
             timeout 300 docker run --rm --platform linux/arm64 \
               -e MODE="$MODE" \
               -v "$PWD/repro.pl:/repro.pl:ro" \
-              swipl:11.0.2 swipl -q -f /repro.pl 2>&1 | tee "$log"
+              swipl-stream-race-repro swipl -q -f /repro.pl 2>&1 | tee "$log"
             if grep -Eq 'Race condition detected|unallocStream\(\): stream has context' "$log"; then
               echo "::error::reproduced stream race in round $round"
               exit 42
