@@ -94,7 +94,7 @@ do_install() {
       # it installs under /usr, so copy that tree out and point swipl at it.
       sudo apt-get update
       sudo apt-get install -y libtcmalloc-minimal4 libarchive13 libyaml-0-2 \
-        libgmp10 libossp-uuid16 libssl3 libdb5.3t64 libpcre2-8-0 libedit2 \
+        libgmp10 libossp-uuid16 libssl3 libdb5.3t64 libpcre2-8-0 libedit2 libutf8proc3 \
         unixodbc libsqlite3-0 libserd-0-0 libraptor2-0
       docker pull "swipl:${release}"
       cid="$(docker create "swipl:${release}")"
