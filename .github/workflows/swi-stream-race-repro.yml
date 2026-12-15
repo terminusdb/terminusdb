@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: foreign-lazy-isolated
-            mode: foreign_lazy
-          - name: foreign-lazy-mixed
+          - name: foreign-long-mixed
             mode: foreign_mixed
+          - name: foreign-abort-mixed
+            mode: foreign_abort_mixed
     steps:
       - name: Build foreign stream reproducer
         run: |
@@ -35,7 +35,7 @@ jobs:
           static foreign_t
           read_stream_chars(term_t stream_term, term_t count_term)
           { IOSTREAM *stream;
-            char buffer[4096];
+            char buffer[256];
             size_t count = 0;
             size_t n;
 
@@ -65,7 +65,7 @@ jobs:
           DOCKER
           docker build -t swipl-stream-race-repro .
 
-      - name: Stress SWI stream registration
+      - name: Stress one long-lived SWI process
         env:
           MODE: ${{ matrix.mode }}
         run: |
@@ -77,12 +77,17 @@ jobs:
           mode(Mode) :-
               getenv('MODE', Mode),
               !.
-          mode(foreign_lazy).
+          mode(foreign_mixed).
 
           gc_loop :-
               garbage_collect_atoms,
               sleep(0.001),
               gc_loop.
+
+          make_payload :-
+              findall(a, between(1, 100000, _), Chars),
+              string_chars(Payload, Chars),
+              nb_setval(payload, Payload).
 
           stream_to_lazy_docs(Stream, List) :-
               put_attr(List, user, lazy_input(Stream, _)).
@@ -105,6 +110,11 @@ jobs:
           consume_lazy(Lazy) :-
               consume_lazy_all(Lazy).
 
+          consume_lazy_controlled(Lazy, Parent) :-
+              thread_send_message(Parent, ready),
+              thread_get_message(go),
+              consume_lazy(Lazy).
+
           consume_lazy_all([]) :- !.
           consume_lazy_all([_Term|Rest]) :-
               consume_lazy_all(Rest).
@@ -116,9 +126,47 @@ jobs:
               thread_create(consume_lazy(Lazy), Thread, []),
               N1 is N - 1,
               cross_batch(foreign_lazy, N1, Threads).
+          cross_batch(foreign_abort, N, [Thread|Threads]) :-
+              thread_self(Parent),
+              nb_getval(payload, Payload),
+              open_string(Payload, Stream),
+              stream_to_lazy_docs(Stream, Lazy),
+              thread_create(consume_lazy_controlled(Lazy, Parent), Thread, []),
+              N1 is N - 1,
+              cross_batch(foreign_abort, N1, Threads).
+
           join_batch([]).
           join_batch([Thread|Threads]) :-
               thread_join(Thread, _),
+              join_batch(Threads).
+
+          collect_ready(0) :- !.
+          collect_ready(N) :-
+              thread_get_message(ready),
+              N1 is N - 1,
+              collect_ready(N1).
+
+          release_batch([]).
+          release_batch([Thread|Threads]) :-
+              thread_send_message(Thread, go),
+              release_batch(Threads).
+
+          signal_batch([]).
+          signal_batch([Thread|Threads]) :-
+              catch(thread_signal(Thread, abort), _, true),
+              signal_batch(Threads).
+
+          stress_one(foreign_abort) :-
+              cross_batch(foreign_abort, 8, Threads),
+              collect_ready(8),
+              release_batch(Threads),
+              sleep(0.0001),
+              signal_batch(Threads),
+              join_batch(Threads).
+          stress_one(churn) :-
+              churn(256).
+          stress_one(foreign_lazy) :-
+              cross_batch(foreign_lazy, 8, Threads),
               join_batch(Threads).
 
           churn(0) :- !.
@@ -128,13 +176,6 @@ jobs:
               close(Stream),
               N1 is N - 1,
               churn(N1).
-
-          stress_one(churn) :-
-              churn(256).
-
-          stress_one(Mode) :-
-              cross_batch(Mode, 8, Threads),
-              join_batch(Threads).
 
           stress(0, _) :- !.
           stress(N, Mode) :-
@@ -150,14 +191,17 @@ jobs:
               thread_get_message(start),
               stress(Iterations, Mode).
 
+          worker_mode(Mode, N, churn) :-
+              memberchk(Mode, [foreign_mixed, foreign_abort_mixed]),
+              N mod 2 =:= 1,
+              !.
+          worker_mode(foreign_abort_mixed, _, foreign_abort) :- !.
+          worker_mode(_, _, foreign_lazy).
+
           spawn_workers(0, _, []) :- !.
           spawn_workers(N, Mode, [Thread|Threads]) :-
-              (   Mode == foreign_mixed,
-                  N mod 2 =:= 1
-              ->  WorkerMode = churn
-              ;   WorkerMode = foreign_lazy
-              ),
-              thread_create(worker(50, WorkerMode), Thread, []),
+              worker_mode(Mode, N, WorkerMode),
+              thread_create(worker(2500, WorkerMode), Thread, []),
               N1 is N - 1,
               spawn_workers(N1, Mode, Threads).
 
@@ -168,6 +212,7 @@ jobs:
 
           main :-
               mode(Mode),
+              make_payload,
               thread_create(gc_loop, _, [detached(true)]),
               spawn_workers(32, Mode, Threads),
               forall(member(Thread, Threads), thread_send_message(Thread, start)),
@@ -176,15 +221,16 @@ jobs:
               halt.
           PROLOG
 
-          for round in $(seq 1 50); do
-            echo "== round $round =="
-            log="round-${round}.log"
-            timeout 300 docker run --rm --platform linux/arm64 \
-              -e MODE="$MODE" \
-              -v "$PWD/repro.pl:/repro.pl:ro" \
-              swipl-stream-race-repro swipl -q -f /repro.pl 2>&1 | tee "$log"
-            if grep -Eq 'Race condition detected|unallocStream\(\): stream has context' "$log"; then
-              echo "::error::reproduced stream race in round $round"
-              exit 42
-            fi
-          done
+          log=stream-race.log
+          set +e
+          timeout 900 docker run --rm --platform linux/arm64 \
+            -e MODE="$MODE" \
+            -v "$PWD/repro.pl:/repro.pl:ro" \
+            swipl-stream-race-repro swipl -q -f /repro.pl 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if grep -Eq 'Race condition detected|unallocStream\(\): stream has context' "$log"; then
+            echo "::error::reproduced stream race in long-lived process"
+            exit 42
+          fi
+          exit "$rc"
