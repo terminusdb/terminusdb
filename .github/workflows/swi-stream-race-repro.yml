@@ -3,7 +3,7 @@ name: SWI stream race repro
 on:
   push:
     branches:
-      - swipl-stream-race-repro
+      - swipl-arm-test
   workflow_dispatch:
 
 permissions: {}
