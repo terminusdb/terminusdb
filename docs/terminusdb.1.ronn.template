@@ -82,6 +82,9 @@ For example:
   * `TERMINUSDB_SERVER_MAX_TRANSACTION_RETRIES`:
   Set the transaction retry count. Default is `3`.
 
+  * `TERMINUSDB_MAX_BODY_SIZE`:
+  Set the maximum size in bytes for a non-streaming HTTP request body. Compressed bodies are limited after decompression as well. It does not limit endpoints that stream request data directly. Default is `33554432` (32 MiB).
+
   * `TERMINUSDB_SERVER_DB_PATH`:
   Set the location of the storage volume to be used by `terminusdb`
   operations. Can be addressed relative to current path using

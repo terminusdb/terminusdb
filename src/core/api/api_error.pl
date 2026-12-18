@@ -3522,6 +3522,14 @@ generic_exception_jsonld(permission_error(http_method, Method, Location), JSON) 
              'api:error' : _{'@type' : 'api:MethodNotAllowed',
                              'api:method' : Method_Upper,
                              'api:path' : Location}}.
+generic_exception_jsonld(resource_error(max_request_size), context(_, payload_too_large(MaxSize)), JSON) :-
+    !,
+    format(string(Msg), "Request body exceeds the configured limit of ~d bytes (TERMINUSDB_MAX_BODY_SIZE)", [MaxSize]),
+    JSON = _{'@type' : 'api:RequestBodyTooLargeErrorResponse',
+             'api:status' : 'api:payload_too_large',
+             'api:message' : Msg,
+             'api:error' : _{'@type' : 'api:RequestBodyTooLarge',
+                             'api:max_body_size' : MaxSize}}.
 generic_exception_jsonld(Error, _Context, JSON) :-
     !,
     generic_exception_jsonld(Error, JSON).
@@ -3554,6 +3562,7 @@ status_http_code('api:forbidden',403).
 status_http_code('api:not_found',404).
 status_http_code('api:method_not_allowed',405).
 status_http_code('api:conflict',409).
+status_http_code('api:payload_too_large',413).
 status_http_code('api:service_unavailable',503).
 status_http_code('api:server_error',500).
 
@@ -3693,6 +3702,20 @@ test(server_not_ready_is_retryable_503, []) :-
     get_dict('@type', JSON, 'api:NotReadyErrorResponse'),
     get_dict('api:status', JSON, 'api:service_unavailable'),
     json_http_code(JSON, 503).
+
+test(request_body_too_large_is_413, []) :-
+    once(generic_exception_jsonld(resource_error(max_request_size),
+                                  context(_, payload_too_large(1025)),
+                                  JSON)),
+    get_dict('@type', JSON, 'api:RequestBodyTooLargeErrorResponse'),
+    get_dict('api:status', JSON, 'api:payload_too_large'),
+    get_dict('api:error', JSON, Error),
+    get_dict('@type', Error, 'api:RequestBodyTooLarge'),
+    get_dict('api:max_body_size', Error, 1025),
+    get_dict('api:message', JSON, Message),
+    once(sub_string(Message, _, _, _, "1025")),
+    once(sub_string(Message, _, _, _, "TERMINUSDB_MAX_BODY_SIZE")),
+    json_http_code(JSON, 413).
 
 test(migration_unknown_irrefutable_property_creation, []) :-
     % Thrown as a bare error/1 (no context) when a non-simple family reaches
