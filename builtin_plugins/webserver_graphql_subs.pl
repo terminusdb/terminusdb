@@ -453,7 +453,9 @@ read_request_body(Request, BodyString) :-
 %% Drains all chunks from the input stream into a single string.
 %% Throws body_too_large if the accumulated body exceeds the configured limit.
 drain_sse_input(InputStreamId, BodyString) :-
-    drain_sse_input(InputStreamId, "", 0, BodyString).
+    call_cleanup(
+        drain_sse_input(InputStreamId, "", 0, BodyString),
+        '$appserver':appserver_input_stream_close(InputStreamId)).
 
 drain_sse_input(InputStreamId, Acc, Size, BodyString) :-
     '$appserver':appserver_stream_recv(InputStreamId, Chunk),

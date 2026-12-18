@@ -365,6 +365,21 @@ predicates! {
         .map_err(|_| PrologError::Failure)
     }
 
+    /// Close an input stream before it reaches EOF.
+    ///
+    /// Signature: `appserver_input_stream_close(+StreamId)`. Removes the
+    /// receiver from the registry, which makes the body-forwarding task stop
+    /// instead of retaining unread request bytes.
+    #[module("$appserver")]
+    pub semidet fn appserver_input_stream_close(_context, stream_id_term) {
+        let stream_id: u64 = stream_id_term.get_ex()?;
+        crate::dispatch::input_stream_registry()
+            .lock()
+            .unwrap()
+            .take(stream_id);
+        Ok(())
+    }
+
     /// Open a POSIX file descriptor as a SWI-Prolog stream.
     ///
     /// Signature: `appserver_open_fd_stream(+Fd, +Mode, +Encoding, -Stream)`
@@ -592,6 +607,7 @@ pub fn register() {
     register_appserver_broadcast_send();
     register_appserver_broadcast_send_raw();
     register_appserver_stream_recv();
+    register_appserver_input_stream_close();
     register_appserver_stream_recv_lines();
     register_appserver_open_fd_stream();
     register_appserver_close_fd();
