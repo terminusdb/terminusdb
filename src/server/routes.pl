@@ -3596,7 +3596,13 @@ graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
     ->  true
     ;   Search = []),
 
-    catch((      param_value_search_optional(Search, compress_ids, boolean, true, Compress_Ids),
+    % GraphQL reads Input directly rather than through http_read_data/3.
+    catch((      max_body_size(MaxBodySize),
+                 (   Content_Length > MaxBodySize
+                 ->  throw(error(resource_error(max_request_size),
+                                 context(_, payload_too_large(MaxBodySize))))
+                 ;   true),
+                 param_value_search_optional(Search, compress_ids, boolean, true, Compress_Ids),
                  param_value_search_optional(Search, xsd, non_empty_atom, '1.1', Xsd_Raw),
                  xsd_version_param(Xsd_Raw, Xsd_Version),
                  authenticate(System_DB, Request, Auth),
@@ -3614,6 +3620,13 @@ graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
           E,
           handle_graphql_error(E, Request)).
 
+handle_graphql_error(error(resource_error(max_request_size), context(_, payload_too_large(MaxBodySize))), Request) :-
+    !,
+    format(string(Msg), "Request body exceeds the configured limit of ~d bytes (TERMINUSDB_MAX_BODY_SIZE)", [MaxBodySize]),
+    format('Connection: close~n'),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg, extensions: json{code: "PAYLOAD_TOO_LARGE"}}]},
+                    [status(413)]).
 handle_graphql_error(error(authentication_incorrect(_Auth), _), Request) :-
     cors_reply_json(Request,
                     json{'errors': [json{message: "Authentication incorrect"}]},

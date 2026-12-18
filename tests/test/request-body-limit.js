@@ -71,6 +71,10 @@ function woqlBody (byteLength) {
   return paddedJsonBody('{"commit_info":{"author":"a","message":"m"},"optimize":true,"query":{"@type":"Equals","left":{"@type":"True"},"right":{"@type":"True"}},"padding":"', '"}', byteLength)
 }
 
+function graphqlBody (byteLength) {
+  return paddedJsonBody('{"query":"{ __typename }","variables":null,"padding":"', '"}', byteLength)
+}
+
 function postBody (port, requestPath, body, options = {}) {
   const headers = {
     Authorization: 'Basic ' + Buffer.from(`admin:${PASSWORD}`).toString('base64'),
@@ -115,6 +119,15 @@ function expectPayloadTooLarge (response) {
   expect(response.json['api:error']['api:max_body_size']).to.equal(CAP)
   expect(response.json['api:message']).to.include(String(CAP))
   expect(response.json['api:message']).to.include('TERMINUSDB_MAX_BODY_SIZE')
+}
+
+function expectGraphqlPayloadTooLarge (response) {
+  expect(response.status, response.text).to.equal(413)
+  expect(response.json).to.be.an('object')
+  expect(response.json.errors).to.be.an('array').with.lengthOf(1)
+  expect(response.json.errors[0].extensions.code).to.equal('PAYLOAD_TOO_LARGE')
+  expect(response.json.errors[0].message).to.include(String(CAP))
+  expect(response.json.errors[0].message).to.include('TERMINUSDB_MAX_BODY_SIZE')
 }
 
 describe('Request body limit', function () {
@@ -223,6 +236,11 @@ describe('Request body limit', function () {
       it('refuses a chunked WOQL body over the configured limit', async function () {
         const response = await postBody(port, `/api/woql/admin/woql-${backend}`, woqlBody(CAP + 1), { chunked: true })
         expectPayloadTooLarge(response)
+      })
+
+      it('refuses a GraphQL body over the configured limit', async function () {
+        const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP + 1))
+        expectGraphqlPayloadTooLarge(response)
       })
 
       it('applies the limit after decompression', async function () {
