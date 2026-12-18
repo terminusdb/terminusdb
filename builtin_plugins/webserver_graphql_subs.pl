@@ -10,6 +10,7 @@
 :- use_module(core(query/resolve_query_resource), [resolve_absolute_string_descriptor/2, resolve_relative_descriptor/3]).
 :- use_module(core(api/api_graphql), [get_or_create_graphql_context/2]).
 :- use_module(core(triple/constants), [super_user_authority/1]).
+:- use_module(config(terminus_config), [max_body_size/1]).
 :- use_module(library(lists)).
 :- use_module(library(apply)).
 :- use_module(library(aggregate)).
@@ -76,10 +77,8 @@ appserver_hooks:appserver_stream_closed(StreamId) :-
 :- dynamic sse_idle_timeout/1.
 sse_idle_timeout(90).
 
-%% Maximum SSE request body size in bytes (1 MB).
-%% Prevents unbounded memory consumption from malicious or accidental
-%% large subscription query payloads.
-sse_max_body_size(1048576).
+%% Subscription payloads are control messages rather than bulk data.
+sse_subscription_max_body_size(1048576).
 %%
 %% Concurrency audit: grep for assertz, retract, retractall in this file.
 %% Each unguarded mutation must be a single atomic op (safe under SWI-Prolog's
@@ -439,32 +438,33 @@ read_request_body(Request, BodyString) :-
         BodyString0 \= ""
     ->  BodyString = BodyString0
     ;   get_dict(input_stream_id, Request, InputStreamId)
-    ->  catch(drain_sse_input(InputStreamId, BodyString), Error,
+    ->  catch(drain_graphql_input(InputStreamId, BodyString), Error,
               (   Error = body_too_large
               ->  throw(body_too_large)
-              ;   json_log:json_log_error_formatted("[graphql-sse] drain_sse_input error: ~w", [Error]),
+              ;   json_log:json_log_error_formatted("[graphql-sse] drain_graphql_input error: ~w", [Error]),
                   BodyString = ""))
     ;   BodyString = ""
     ).
 
-%% drain_sse_input(+InputStreamId, -BodyString) is det.
-%%
-%% Drains all chunks from the input stream into a single string.
-%% Throws body_too_large if the accumulated body exceeds 1MB.
-drain_sse_input(InputStreamId, BodyString) :-
-    drain_sse_input(InputStreamId, "", 0, BodyString).
+%% drain_graphql_input(+InputStreamId, -BodyString) is det.
+drain_graphql_input(InputStreamId, BodyString) :-
+    call_cleanup(
+        (   drain_graphql_input(InputStreamId, [], 0, ReversedChunks),
+            reverse(ReversedChunks, Chunks),
+            atomics_to_string(Chunks, BodyString)
+        ),
+        '$appserver':appserver_input_stream_close(InputStreamId)).
 
-drain_sse_input(InputStreamId, Acc, Size, BodyString) :-
+drain_graphql_input(InputStreamId, Chunks, Size, FinalChunks) :-
     '$appserver':appserver_stream_recv(InputStreamId, Chunk),
     (   Chunk == end_of_stream
-    ->  BodyString = Acc
+    ->  FinalChunks = Chunks
     ;   string_length(Chunk, ChunkLen),
         NewSize is Size + ChunkLen,
-        sse_max_body_size(MaxBody),
+        max_body_size(MaxBody),
         (   NewSize > MaxBody
         ->  throw(body_too_large)
-        ;   string_concat(Acc, Chunk, NewAcc),
-            drain_sse_input(InputStreamId, NewAcc, NewSize, BodyString)
+        ;   drain_graphql_input(InputStreamId, [Chunk|Chunks], NewSize, FinalChunks)
         )
     ).
 %%
@@ -621,8 +621,7 @@ register_sse_subscription_authed(Request, StreamId, Mode, System_DB, Auth,
                                  BranchPathRaw, Response) :-
     catch(read_request_body(Request, BodyString), Error1,
           (   Error1 = body_too_large
-          ->  sse_graphql_error_json("Request body too large", "PAYLOAD_TOO_LARGE", ErrJson),
-              sse_json_response(Request, 413, ErrJson, Response)
+          ->  graphql_payload_too_large_response(Request, Response)
           ;   json_log:json_log_error_formatted("[graphql-sse] read_request_body error: ~w", [Error1]),
               BodyString = ""
           )),
@@ -646,9 +645,14 @@ register_sse_subscription_authed(Request, StreamId, Mode, System_DB, Auth,
                 ;   OperationType = mutation
                 ),
                 (   OperationType == subscription
-                ->  register_sse_subscription_authorized(Request, StreamId, Mode, Descriptor,
-                                                         Graphql_Context, Transaction,
-                                                         QueryString, Auth, Response)
+                ->  string_length(BodyString, BodySize),
+                    sse_subscription_max_body_size(SubscriptionMaxBodySize),
+                    (   BodySize > SubscriptionMaxBodySize
+                    ->  sse_subscription_payload_too_large_response(Request, Response)
+                    ;   register_sse_subscription_authorized(Request, StreamId, Mode, Descriptor,
+                                                             Graphql_Context, Transaction,
+                                                             QueryString, Auth, Response)
+                    )
                 ;   execute_finite_operation_over_sse(Request, StreamId, Mode, System_DB, Auth,
                                                       BranchPathAtom, QueryString, Response)
                 )
@@ -899,8 +903,13 @@ send_validation_error_and_close(StreamId, Mode, ErrorJson) :-
 %%
 %% Delegates non-SSE requests to handle_graphql_request/11.
 delegate_to_graphql(Request, Response) :-
-    read_request_body(Request, BodyString),
-    (   sse_authenticate_or_401(Request, System_DB, Auth, Response)
+    catch(read_request_body(Request, BodyString), Error,
+          (   Error = body_too_large
+          ->  graphql_payload_too_large_response(Request, Response)
+          ;   throw(Error))),
+    (   nonvar(Response)
+    ->  true
+    ;   sse_authenticate_or_401(Request, System_DB, Auth, Response)
     ->  get_dict(params, Request, Params),
         get_dict(path, Params, PathRaw),
         atom_string(PathAtom, PathRaw),
@@ -1016,6 +1025,18 @@ sse_parse_body_query(BodyString, QueryString) :-
                atom_json_dict(BodyAtom, BodyDict, [])), _, fail),
     get_dict(query, BodyDict, QueryString),
     QueryString \= "".
+
+graphql_payload_too_large_response(Request, Response) :-
+    max_body_size(MaxBodySize),
+    format(string(Message), "Request body exceeds the configured limit of ~d bytes (TERMINUSDB_MAX_BODY_SIZE)", [MaxBodySize]),
+    sse_graphql_error_json(Message, "PAYLOAD_TOO_LARGE", ErrorJson),
+    sse_json_response(Request, 413, ErrorJson, Response).
+
+sse_subscription_payload_too_large_response(Request, Response) :-
+    sse_subscription_max_body_size(MaxBodySize),
+    format(string(Message), "Subscription request body exceeds the limit of ~d bytes", [MaxBodySize]),
+    sse_graphql_error_json(Message, "PAYLOAD_TOO_LARGE", ErrorJson),
+    sse_json_response(Request, 413, ErrorJson, Response).
 
 %% sse_json_response(+Request, +Status, +Body, -Response) is det.
 %%

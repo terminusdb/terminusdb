@@ -3596,7 +3596,13 @@ graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
     ->  true
     ;   Search = []),
 
-    catch((      param_value_search_optional(Search, compress_ids, boolean, true, Compress_Ids),
+    % GraphQL reads Input directly rather than through http_read_data/3.
+    catch((      max_body_size(MaxBodySize),
+                 (   Content_Length > MaxBodySize
+                 ->  throw(error(resource_error(max_request_size),
+                                 context(_, payload_too_large(MaxBodySize))))
+                 ;   true),
+                 param_value_search_optional(Search, compress_ids, boolean, true, Compress_Ids),
                  param_value_search_optional(Search, xsd, non_empty_atom, '1.1', Xsd_Raw),
                  xsd_version_param(Xsd_Raw, Xsd_Version),
                  authenticate(System_DB, Request, Auth),
@@ -3614,6 +3620,13 @@ graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
           E,
           handle_graphql_error(E, Request)).
 
+handle_graphql_error(error(resource_error(max_request_size), context(_, payload_too_large(MaxBodySize))), Request) :-
+    !,
+    format(string(Msg), "Request body exceeds the configured limit of ~d bytes (TERMINUSDB_MAX_BODY_SIZE)", [MaxBodySize]),
+    format('Connection: close~n'),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg, extensions: json{code: "PAYLOAD_TOO_LARGE"}}]},
+                    [status(413)]).
 handle_graphql_error(error(authentication_incorrect(_Auth), _), Request) :-
     cors_reply_json(Request,
                     json{'errors': [json{message: "Authentication incorrect"}]},
@@ -3841,6 +3854,10 @@ customise_exception(error(E,Context)) :-
     ->  log_unhandled_error_backtrace(E, Context)
     ;   true
     ),
+    % A body-limit refusal can leave unread chunked data, so the connection cannot be reused.
+    (   get_dict('api:status', JSON, 'api:payload_too_large')
+    ->  format('Connection: close~n')
+    ;   true),
     json_http_code(JSON,Status),
     reply_json(JSON,[status(Status), width(0)]).
 customise_exception(http_reply(method_not_allowed(JSON))) :-
@@ -4342,31 +4359,34 @@ json_mime_type(Mime) :-
     memberchk(type(CT),Mime),
     re_match('^application/json', CT, []).
 
-check_content_length(Request) :-
-    % Only check that Content-Length header is present
+check_request_body_framing(Request) :-
     % Empty bodies (Content-Length: 0) are allowed for legitimate operations
-    % like full replace with no documents
-    % Rust parser will validate minimum length when actually parsing JSON
+    % like full replace with no documents. Chunked bodies have no declared
+    % length; http_read_data/3 buffers them under its configured limit.
     do_or_die(
-        memberchk(content_length(_Length), Request),
+        (   memberchk(content_length(_Length), Request)
+        ;   memberchk(transfer_encoding(chunked), Request)),
         error(missing_content_length, _)).
 
-:- begin_tests(content_length_validation).
+:- begin_tests(request_body_framing_validation).
 
 test(reject_missing_content_length, [error(missing_content_length, _)]) :-
     % Request without Content-Length header should fail
-    check_content_length([method(post), path('/api/test')]).
+    check_request_body_framing([method(post), path('/api/test')]).
 
 test(accept_zero_content_length) :-
     % Request with Content-Length: 0 should succeed
     % (empty bodies are legitimate for some operations)
-    check_content_length([content_length(0), method(post)]).
+    check_request_body_framing([content_length(0), method(post)]).
 
 test(accept_nonzero_content_length) :-
     % Request with Content-Length > 0 should succeed
-    check_content_length([content_length(100), method(post)]).
+    check_request_body_framing([content_length(100), method(post)]).
 
-:- end_tests(content_length_validation).
+test(accept_chunked_body) :-
+    check_request_body_framing([transfer_encoding(chunked), method(post)]).
+
+:- end_tests(request_body_framing_validation).
 
 :- begin_tests(http_read_json_semidet).
 
@@ -4605,12 +4625,44 @@ http_read_document_stream(Stream, Request, InputFormat) :-
     ;   http_read_raw_document_stream(Stream, Request)
     ).
 
+http_read_compressed_string(Request, ContentEncoding, TextEncoding, String) :-
+    new_memory_file(CompressedFile),
+    call_cleanup(
+        (   setup_call_cleanup(
+                open_memory_file(CompressedFile, write, CompressedOutput, [type(binary), encoding(octet)]),
+                http_read_data(Request, _, [to(stream(CompressedOutput))]),
+                close(CompressedOutput)),
+            setup_call_cleanup(
+                open_memory_file(CompressedFile, read, CompressedInput, [type(binary), encoding(octet)]),
+                http_read_compressed_stream(CompressedInput, ContentEncoding, TextEncoding, String),
+                close(CompressedInput))
+        ),
+        free_memory_file(CompressedFile)).
+
+http_read_compressed_stream(CompressedInput, ContentEncoding, TextEncoding, String) :-
+    max_body_size(MaxBodySize),
+    CopyLimit is MaxBodySize + 1,
+    new_memory_file(MemoryFile),
+    call_cleanup(
+        (   setup_call_cleanup(
+                open_memory_file(MemoryFile, write, WriteStream, [type(binary), encoding(octet)]),
+                setup_call_cleanup(
+                    zopen(CompressedInput, Uncompressed_Stream, [close_parent(false), format(ContentEncoding), multi_part(false)]),
+                    copy_stream_data(Uncompressed_Stream, WriteStream, CopyLimit),
+                    close(Uncompressed_Stream)),
+                close(WriteStream)),
+            size_memory_file(MemoryFile, Size, octet),
+            (   Size > MaxBodySize
+            ->  throw(error(resource_error(max_request_size),
+                            context(_, payload_too_large(MaxBodySize))))
+            ;   memory_file_to_string(MemoryFile, String, TextEncoding)
+            )
+        ),
+        free_memory_file(MemoryFile)).
+
 http_read_raw_document_stream(Stream, Request) :-
     (   content_encoded(Request, Encoding)
-    ->  memberchk(input(Input_Stream), Request),
-        zopen(Input_Stream, Uncompressed_Stream, [close_parent(false), format(Encoding), multi_part(false)]),
-        read_string(Uncompressed_Stream, _, BufferedString),
-        close(Uncompressed_Stream)
+    ->  http_read_compressed_string(Request, Encoding, octet, BufferedString)
     ;   http_read_data(Request, BufferedString, [to(string)])
     ),
     open_string(BufferedString, Stream).
@@ -4638,11 +4690,7 @@ http_read_json_stream_for_documents(Stream, Request) :-
 
 http_read_json_stream_for_documents_body(Stream, Request) :-
     (   content_encoded(Request, Encoding)
-    ->  % Compressed request - decompress first
-        memberchk(input(Input_Stream), Request),
-        zopen(Input_Stream, Uncompressed_Stream, [close_parent(false), format(Encoding), multi_part(false)]),
-        read_string(Uncompressed_Stream, _, BufferedString),
-        close(Uncompressed_Stream)
+    ->  http_read_compressed_string(Request, Encoding, octet, BufferedString)
     ;   % Uncompressed request - read raw bytes, no charset decoding.
         http_read_data(Request, BufferedString, [to(string), input_encoding(octet)])
     ),
@@ -4659,10 +4707,7 @@ http_read_json_stream_for_documents_body(Stream, Request) :-
  */
 http_read_utf8(stream(Stream), Request) :-
     (   content_encoded(Request, Encoding)
-    ->  memberchk(input(Input_Stream), Request),
-        zopen(Input_Stream, Uncompressed_Stream, [close_parent(false), format(Encoding), multi_part(false)]),
-        read_string(Uncompressed_Stream, _, S1),
-        close(Uncompressed_Stream),
+    ->  http_read_compressed_string(Request, Encoding, utf8, S1),
         open_string(S1, Stream)
     ;   http_read_data(Request, String, [to(string), input_encoding(utf8)]),
         open_string(String, Stream)
@@ -4672,13 +4717,11 @@ http_read_utf8(string(String), Request) :-
     read_string(Stream, _Length, String).
 http_read_utf8(json_dict(JSON), Request) :-
     http_read_utf8(string(String), Request),
-    memberchk(content_length(_Len), Request),
     read_json_dict(String, JSON).
 
 % WOQL-specific UTF-8 reader that preserves numeric string precision
 http_read_woql_utf8(json_dict(JSON), Request) :-
     http_read_utf8(string(String), Request),
-    memberchk(content_length(_Len), Request),
     read_woql_json_dict(String, JSON).
 
 /*
@@ -4689,8 +4732,15 @@ http_read_woql_utf8(json_dict(JSON), Request) :-
  */
 http_read_json_required(Output, Request) :-
     check_content_type_json(Request),
-    check_content_length(Request),
+    check_request_body_framing(Request),
     http_read_utf8(Output, Request).
+
+json_request_body_present(Request) :-
+    memberchk(content_length(Len), Request),
+    !,
+    Len > 0.
+json_request_body_present(Request) :-
+    memberchk(transfer_encoding(chunked), Request).
 
 /*
  * http_read_json_semidet(-Output, +Request) is semidet.
@@ -4700,8 +4750,7 @@ http_read_json_required(Output, Request) :-
  */
 http_read_json_semidet(Output, Request) :-
     json_content_type(Request),
-    memberchk(content_length(Len), Request),
-    Len > 0,
+    json_request_body_present(Request),
     http_read_utf8(Output, Request).
 
 http_read_json_preserve_semidet(json_dict(JSON), Request) :-
@@ -4711,8 +4760,7 @@ http_read_json_preserve_semidet(json_dict(JSON), Request) :-
 % WOQL-specific JSON reader that preserves numeric string precision
 http_read_woql_json_semidet(Output, Request) :-
     json_content_type(Request),
-    memberchk(content_length(Len), Request),
-    Len > 0,
+    json_request_body_present(Request),
     http_read_woql_utf8(Output, Request).
 
 /*

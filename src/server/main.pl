@@ -62,7 +62,8 @@ plugins:readiness_component(dbs).
                                        worker_amount/1,
                                        is_enterprise/0,
                                        terminusdb_version/1,
-                                       set_memory_mode/0]).
+                                       set_memory_mode/0,
+                                       max_body_size/1]).
 
 % Sockets
 :- use_module(library(socket)).
@@ -70,8 +71,10 @@ plugins:readiness_component(dbs).
 
 % http server
 :- use_module(library(http/thread_httpd)).
+:- use_module(library(http/http_client)).
 :- use_module(library(http/http_dispatch)).
 :- use_module(library(http/http_ssl_plugin)).
+:- use_module(library(settings)).
 % html_write no longer needed after busy_loading simplified to CGI-style 503
 :- use_module(library(aggregate)).
 :- use_module(library(lists), [member/2]).
@@ -114,12 +117,19 @@ load_jwt_conditionally :-
 
 :- endif.
 
+configure_http_body_limit :-
+    max_body_size(MaxBodySize),
+    % SWI 11 caps http_read_data/3 independently of the Rust buffering cap.
+    (   current_setting(http:max_request_size)
+    ->  set_setting(http:max_request_size, MaxBodySize)
+    ;   true).
 
 terminus_server(Argv,Wait) :-
     server_port(Port),
     listen_address(ListenAddress),
     worker_amount(Workers),
     load_jwt_conditionally,
+    configure_http_body_limit,
     % initialize the global store as an in-memory store if the memory flag is set.
     % This must happen before start_elaboration_workers/1, because worker threads
     % call triple_store/1 and would otherwise fall back to the file-based
@@ -356,6 +366,13 @@ test(case_insensitive_swipl, [setup(setup), cleanup(cleanup)]) :-
     setenv('TERMINUSDB_SERVER_BACKEND', 'Swipl'),
     server_backend(Backend),
     Backend == swipl.
+
+test(http_body_limit_follows_max_body_size, []) :-
+    configure_http_body_limit,
+    max_body_size(MaxBodySize),
+    (   current_setting(http:max_request_size)
+    ->  setting(http:max_request_size, MaxBodySize)
+    ;   true).
 
 :- end_tests(server_backend_selection).
 

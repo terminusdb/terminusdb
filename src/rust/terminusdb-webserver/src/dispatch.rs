@@ -2,7 +2,7 @@ use crate::config::MAX_BODY_SIZE;
 use axum::{
     body::Body,
     extract::Path,
-    http::{header, HeaderMap, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -91,32 +91,49 @@ fn normalize_dispatch_path(raw_path: &str) -> String {
     percent_decode_str(raw_path).decode_utf8_lossy().to_string()
 }
 
+#[derive(Debug)]
+enum DecompressionError {
+    TooLarge,
+    Invalid(String),
+}
+
+fn decompress_limited<R: Read>(
+    decoder: R,
+    encoding: &str,
+    max_body_size: usize,
+) -> Result<Vec<u8>, DecompressionError> {
+    let limit = (max_body_size as u64).saturating_add(1);
+    let mut out = Vec::new();
+    decoder.take(limit).read_to_end(&mut out).map_err(|e| {
+        DecompressionError::Invalid(format!("{} decompression failed: {}", encoding, e))
+    })?;
+    if out.len() > max_body_size {
+        Err(DecompressionError::TooLarge)
+    } else {
+        Ok(out)
+    }
+}
+
 /// Decompress a request body according to the `Content-Encoding` header.
 ///
 /// SWI-Prolog's native HTTP server handles `Content-Encoding` automatically.
 /// tower-http 0.4 does not include request decompression, so we perform it
 /// inline before handing the body to the Prolog dispatcher.
-fn decompress_request_body(content_encoding: Option<&str>, body: &[u8]) -> Result<Vec<u8>, String> {
+fn decompress_request_body(
+    content_encoding: Option<&str>,
+    body: &[u8],
+) -> Result<Vec<u8>, DecompressionError> {
     match content_encoding {
-        Some("gzip") => {
-            let mut decoder = GzDecoder::new(body);
-            let mut out = Vec::new();
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|e| format!("gzip decompression failed: {}", e))?;
-            Ok(out)
-        }
+        Some("gzip") => decompress_limited(GzDecoder::new(body), "gzip", *MAX_BODY_SIZE),
         Some("deflate") => {
             // Node.js's zlib.deflateSync produces zlib-wrapped deflate (RFC 1950),
             // so we use ZlibDecoder rather than raw DeflateDecoder.
-            let mut decoder = ZlibDecoder::new(body);
-            let mut out = Vec::new();
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|e| format!("deflate decompression failed: {}", e))?;
-            Ok(out)
+            decompress_limited(ZlibDecoder::new(body), "deflate", *MAX_BODY_SIZE)
         }
-        Some(encoding) => Err(format!("unsupported Content-Encoding: {}", encoding)),
+        Some(encoding) => Err(DecompressionError::Invalid(format!(
+            "unsupported Content-Encoding: {}",
+            encoding
+        ))),
         None => Ok(body.to_vec()),
     }
 }
@@ -2595,6 +2612,9 @@ async fn dispatch_request_via_pipe(
     let (parts, body) = req.into_parts();
     let body_bytes = match axum::body::to_bytes(body, *MAX_BODY_SIZE).await {
         Ok(bytes) => bytes,
+        Err(err) if is_length_limit_error(&err) => {
+            return request_body_too_large_response(&parts.headers).into_response()
+        }
         Err(_) => return plugin_error_response("failed to read request body").into_response(),
     };
     let content_encoding = parts
@@ -2603,7 +2623,12 @@ async fn dispatch_request_via_pipe(
         .and_then(|v| v.to_str().ok());
     let body_bytes = match decompress_request_body(content_encoding, &body_bytes) {
         Ok(bytes) => bytes,
-        Err(msg) => return plugin_error_response(&msg).into_response(),
+        Err(DecompressionError::TooLarge) => {
+            return request_body_too_large_response(&parts.headers).into_response()
+        }
+        Err(DecompressionError::Invalid(msg)) => {
+            return plugin_error_response(&msg).into_response()
+        }
     };
 
     let method = parts.method.to_string();
@@ -3120,6 +3145,9 @@ async fn dispatch_stream_request(
         let body = body_opt.take().unwrap();
         let body_bytes = match axum::body::to_bytes(body, *MAX_BODY_SIZE).await {
             Ok(bytes) => bytes,
+            Err(err) if is_length_limit_error(&err) => {
+                return request_body_too_large_response(&parts.headers)
+            }
             Err(_) => return plugin_error_response("failed to read request body"),
         };
         // For large bodies, skip pre-parsing to avoid dispatch thread
@@ -3314,6 +3342,55 @@ async fn dispatch_stream_request(
     }
 }
 
+fn is_length_limit_error(error: &dyn std::error::Error) -> bool {
+    error.source().map_or(false, |source| {
+        source.is::<http_body_util::LengthLimitError>()
+    })
+}
+
+fn apply_cors_headers(response: &mut Response<Body>, request_headers: &HeaderMap) {
+    if let Some(origin) = request_headers.get(header::ORIGIN) {
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Authorization, Authorization-Remote, Accept, Accept-Encoding, Accept-Language, Host, Origin, Referer, Content-Type, Content-Length, Content-Range, Content-Disposition, Content-Description, X-HTTP-METHOD-OVERRIDE"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("1728000"),
+        );
+    }
+}
+
+fn request_body_too_large_response(request_headers: &HeaderMap) -> Response<Body> {
+    let max_body_size = *MAX_BODY_SIZE;
+    let body = json!({
+        "@type": "api:RequestBodyTooLargeErrorResponse",
+        "api:status": "api:payload_too_large",
+        "api:error": {
+            "@type": "api:RequestBodyTooLarge",
+            "api:max_body_size": max_body_size
+        },
+        "api:message": format!("Request body exceeds the configured limit of {} bytes (TERMINUSDB_MAX_BODY_SIZE)", max_body_size)
+    });
+    let mut response = Response::builder()
+        .status(StatusCode::PAYLOAD_TOO_LARGE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    apply_cors_headers(&mut response, request_headers);
+    response
+}
+
 /// Return a JSON error response.
 fn plugin_error_response(message: &str) -> Response<Body> {
     let body = json!({
@@ -3331,7 +3408,15 @@ fn plugin_error_response(message: &str) -> Response<Body> {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{decompress_request_body, normalize_dispatch_path};
+    use super::{
+        decompress_limited, decompress_request_body, is_length_limit_error,
+        normalize_dispatch_path, request_body_too_large_response, DecompressionError,
+    };
+    use crate::config::MAX_BODY_SIZE;
+    use axum::{
+        body::Body,
+        http::{header, HeaderMap, HeaderValue, StatusCode},
+    };
 
     #[test]
     fn normalize_decodes_percent_encoding() {
@@ -3391,6 +3476,65 @@ mod path_tests {
         let compressed = encoder.finish().unwrap();
         let out = decompress_request_body(Some("deflate"), &compressed).unwrap();
         assert_eq!(out, original);
+    }
+
+    #[test]
+    fn decompression_limit_accepts_exact_and_refuses_one_over() {
+        use flate2::read::GzDecoder;
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+        let original = b"12345";
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(original).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let exact = decompress_limited(GzDecoder::new(&compressed[..]), "gzip", 5).unwrap();
+        assert_eq!(exact, original);
+        let over = decompress_limited(GzDecoder::new(&compressed[..]), "gzip", 4);
+        assert!(matches!(over, Err(DecompressionError::TooLarge)));
+    }
+
+    #[tokio::test]
+    async fn detects_body_length_limit_error() {
+        let err = axum::body::to_bytes(Body::from(vec![1_u8, 2, 3]), 1)
+            .await
+            .unwrap_err();
+        assert!(is_length_limit_error(&err));
+    }
+
+    #[tokio::test]
+    async fn payload_too_large_response_names_limit_and_reflects_origin() {
+        let mut request_headers = HeaderMap::new();
+        request_headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://example.com"),
+        );
+        let response = request_body_too_large_response(&request_headers);
+
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "https://example.com"
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["api:status"], "api:payload_too_large");
+        assert_eq!(
+            json["api:error"]["api:max_body_size"],
+            serde_json::json!(*MAX_BODY_SIZE)
+        );
+        assert!(json["api:message"]
+            .as_str()
+            .unwrap()
+            .contains(&MAX_BODY_SIZE.to_string()));
     }
 
     fn is_catchall_pattern(pattern: &str) -> bool {

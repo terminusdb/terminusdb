@@ -12,10 +12,12 @@ use lazy_static::lazy_static;
 lazy_static! {
     /// Max non-streaming HTTP body size (bytes). Env: `TERMINUSDB_MAX_BODY_SIZE`. Default: 32 MB.
     pub static ref MAX_BODY_SIZE: usize = {
-        std::env::var("TERMINUSDB_MAX_BODY_SIZE")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(32 * 1024 * 1024)
+        match std::env::var("TERMINUSDB_MAX_BODY_SIZE") {
+            Ok(value) => value
+                .parse::<usize>()
+                .expect("TERMINUSDB_MAX_BODY_SIZE must be a non-negative integer number of bytes"),
+            Err(_) => 32 * 1024 * 1024,
+        }
     };
 }
 

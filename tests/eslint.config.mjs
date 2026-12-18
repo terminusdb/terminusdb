@@ -42,7 +42,7 @@ export default [
   },
   {
     // Suites are intentionally gated on env vars (local binary required).
-    files: ['test/memory-mode.js', 'test/index-handoff.js', 'test/indexer-independence.js'],
+    files: ['test/memory-mode.js', 'test/index-handoff.js', 'test/indexer-independence.js', 'test/request-body-limit.js'],
     rules: {
       'mocha/no-conditional-tests': 'off',
     },

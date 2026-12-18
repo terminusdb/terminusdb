@@ -625,9 +625,6 @@ test(multiple_strings) :-
     '$json_preserve':json_read_all_from_stream(S, Len, Docs),
     Docs = ["City/Dublin", "City/Pretoria"].
 
-% Note: Empty streams (Content-Length: 0) are rejected at HTTP layer
-% See check_content_length/1 in routes.pl
-
 % Test Rust validation of invalid content lengths
 test(rust_rejects_zero_length, [error(invalid_content_length(0), _)]) :-
     open_string('', S),
