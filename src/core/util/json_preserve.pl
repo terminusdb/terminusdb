@@ -626,7 +626,7 @@ test(multiple_strings) :-
     Docs = ["City/Dublin", "City/Pretoria"].
 
 % Note: Empty streams (Content-Length: 0) are rejected at HTTP layer
-% See check_content_length/1 in routes.pl
+% See check_request_body_framing/1 in routes.pl
 
 % Test Rust validation of invalid content lengths
 test(rust_rejects_zero_length, [error(invalid_content_length(0), _)]) :-

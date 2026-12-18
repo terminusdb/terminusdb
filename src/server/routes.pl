@@ -4359,7 +4359,7 @@ json_mime_type(Mime) :-
     memberchk(type(CT),Mime),
     re_match('^application/json', CT, []).
 
-check_content_length(Request) :-
+check_request_body_framing(Request) :-
     % Empty bodies (Content-Length: 0) are allowed for legitimate operations
     % like full replace with no documents. Chunked bodies have no declared
     % length; http_read_data/3 buffers them under its configured limit.
@@ -4368,25 +4368,25 @@ check_content_length(Request) :-
         ;   memberchk(transfer_encoding(chunked), Request)),
         error(missing_content_length, _)).
 
-:- begin_tests(content_length_validation).
+:- begin_tests(request_body_framing_validation).
 
 test(reject_missing_content_length, [error(missing_content_length, _)]) :-
     % Request without Content-Length header should fail
-    check_content_length([method(post), path('/api/test')]).
+    check_request_body_framing([method(post), path('/api/test')]).
 
 test(accept_zero_content_length) :-
     % Request with Content-Length: 0 should succeed
     % (empty bodies are legitimate for some operations)
-    check_content_length([content_length(0), method(post)]).
+    check_request_body_framing([content_length(0), method(post)]).
 
 test(accept_nonzero_content_length) :-
     % Request with Content-Length > 0 should succeed
-    check_content_length([content_length(100), method(post)]).
+    check_request_body_framing([content_length(100), method(post)]).
 
 test(accept_chunked_body) :-
-    check_content_length([transfer_encoding(chunked), method(post)]).
+    check_request_body_framing([transfer_encoding(chunked), method(post)]).
 
-:- end_tests(content_length_validation).
+:- end_tests(request_body_framing_validation).
 
 :- begin_tests(http_read_json_semidet).
 
@@ -4732,7 +4732,7 @@ http_read_woql_utf8(json_dict(JSON), Request) :-
  */
 http_read_json_required(Output, Request) :-
     check_content_type_json(Request),
-    check_content_length(Request),
+    check_request_body_framing(Request),
     http_read_utf8(Output, Request).
 
 json_request_body_present(Request) :-
