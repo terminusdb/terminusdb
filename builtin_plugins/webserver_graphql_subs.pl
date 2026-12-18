@@ -77,7 +77,8 @@ appserver_hooks:appserver_stream_closed(StreamId) :-
 :- dynamic sse_idle_timeout/1.
 sse_idle_timeout(90).
 
-%% SSE buffering keeps its 1 MiB ceiling underneath the configured request cap.
+%% SSE subscription payloads are control messages rather than bulk data,
+%% so buffering keeps a 1 MiB ceiling even when the global request cap is higher.
 sse_max_body_size(MaxBodySize) :-
     max_body_size(ConfiguredBodySize),
     MaxBodySize is min(1048576, ConfiguredBodySize).
@@ -451,7 +452,7 @@ read_request_body(Request, BodyString) :-
 %% drain_sse_input(+InputStreamId, -BodyString) is det.
 %%
 %% Drains all chunks from the input stream into a single string.
-%% Throws body_too_large if the accumulated body exceeds the configured limit.
+%% Throws body_too_large if the accumulated body exceeds the effective limit.
 drain_sse_input(InputStreamId, BodyString) :-
     call_cleanup(
         drain_sse_input(InputStreamId, "", 0, BodyString),
