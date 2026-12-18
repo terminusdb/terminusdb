@@ -452,7 +452,6 @@ read_request_body(Request, BodyString) :-
 %% drain_sse_input(+InputStreamId, -BodyString) is det.
 %%
 %% Drains all chunks from the input stream into a single string.
-%% Throws body_too_large if the accumulated body exceeds the effective limit.
 drain_sse_input(InputStreamId, BodyString) :-
     call_cleanup(
         drain_sse_input(InputStreamId, "", 0, BodyString),
