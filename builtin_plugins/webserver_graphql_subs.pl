@@ -449,20 +449,22 @@ read_request_body(Request, BodyString) :-
 %% drain_graphql_input(+InputStreamId, -BodyString) is det.
 drain_graphql_input(InputStreamId, BodyString) :-
     call_cleanup(
-        drain_graphql_input(InputStreamId, "", 0, BodyString),
+        (   drain_graphql_input(InputStreamId, [], 0, ReversedChunks),
+            reverse(ReversedChunks, Chunks),
+            atomics_to_string(Chunks, BodyString)
+        ),
         '$appserver':appserver_input_stream_close(InputStreamId)).
 
-drain_graphql_input(InputStreamId, Acc, Size, BodyString) :-
+drain_graphql_input(InputStreamId, Chunks, Size, FinalChunks) :-
     '$appserver':appserver_stream_recv(InputStreamId, Chunk),
     (   Chunk == end_of_stream
-    ->  BodyString = Acc
+    ->  FinalChunks = Chunks
     ;   string_length(Chunk, ChunkLen),
         NewSize is Size + ChunkLen,
         max_body_size(MaxBody),
         (   NewSize > MaxBody
         ->  throw(body_too_large)
-        ;   string_concat(Acc, Chunk, NewAcc),
-            drain_graphql_input(InputStreamId, NewAcc, NewSize, BodyString)
+        ;   drain_graphql_input(InputStreamId, [Chunk|Chunks], NewSize, FinalChunks)
         )
     ).
 %%
