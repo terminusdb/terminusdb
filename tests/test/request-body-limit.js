@@ -12,7 +12,7 @@ const SKIP_REQUEST_BODY_LIMIT_TESTS =
   process.env.SKIP_REQUEST_BODY_LIMIT_TESTS === 'true' ||
   !!process.env.TERMINUSDB_DOCKER_CONTAINER
 
-const CAP = 1024
+const CAP = 1200000
 const PASSWORD = 'root'
 
 function getFreePort () {
@@ -72,7 +72,11 @@ function woqlBody (byteLength) {
 }
 
 function graphqlBody (byteLength) {
-  return paddedJsonBody('{"query":"{ __typename }","variables":null,"padding":"', '"}', byteLength)
+  return paddedJsonBody('{"query":"{ __typename } #', '"}', byteLength)
+}
+
+function subscriptionBody (byteLength) {
+  return paddedJsonBody('{"query":"subscription { __typename } #', '"}', byteLength)
 }
 
 function postBody (port, requestPath, body, options = {}) {
@@ -128,6 +132,14 @@ function expectGraphqlPayloadTooLarge (response) {
   expect(response.json.errors[0].extensions.code).to.equal('PAYLOAD_TOO_LARGE')
   expect(response.json.errors[0].message).to.include(String(CAP))
   expect(response.json.errors[0].message).to.include('TERMINUSDB_MAX_BODY_SIZE')
+}
+
+function expectSubscriptionPayloadTooLarge (response) {
+  expect(response.status, response.text).to.equal(413)
+  expect(response.json).to.be.an('object')
+  expect(response.json.errors).to.be.an('array').with.lengthOf(1)
+  expect(response.json.errors[0].extensions.code).to.equal('PAYLOAD_TOO_LARGE')
+  expect(response.json.errors[0].message).to.include('1048576')
 }
 
 describe('Request body limit', function () {
@@ -238,10 +250,32 @@ describe('Request body limit', function () {
         expectPayloadTooLarge(response)
       })
 
+      it('accepts a GraphQL body at the configured limit above the subscription ceiling', async function () {
+        const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP))
+        expectAccepted(response)
+      })
+
       it('refuses a GraphQL body over the configured limit', async function () {
         const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP + 1))
         expectGraphqlPayloadTooLarge(response)
       })
+
+      if (backend === 'rust') {
+        it('accepts a finite GraphQL operation over SSE above the subscription ceiling', async function () {
+          const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP), {
+            headers: { Accept: 'text/event-stream' },
+          })
+          expect(response.status, response.text).to.equal(200)
+          expect(response.text).to.include('event: complete')
+        })
+
+        it('keeps the one MiB ceiling for GraphQL subscriptions', async function () {
+          const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, subscriptionBody(CAP), {
+            headers: { Accept: 'text/event-stream' },
+          })
+          expectSubscriptionPayloadTooLarge(response)
+        })
+      }
 
       it('applies the limit after decompression', async function () {
         const dbName = `compressed-${backend}`

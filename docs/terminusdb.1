@@ -1112,7 +1112,7 @@ Set the number of worker threads to use for \fBterminusdb serve\fR\. Default is 
 Set the transaction retry count\. Default is \fB3\fR\.
 .TP
 \fBTERMINUSDB_MAX_BODY_SIZE\fR
-Set the maximum size in bytes for a non\-streaming HTTP request body\. Compressed bodies are limited after decompression as well\. It does not limit endpoints that stream request data directly\. GraphQL requests handled by the Rust server use the lower of this value and 1048576 bytes (1 MiB)\. Default is \fB33554432\fR (32 MiB)\.
+Set the maximum size in bytes for a non\-streaming HTTP request body\. Compressed bodies are limited after decompression as well\. It does not limit endpoints that stream request data directly\. GraphQL subscriptions use the lower of this value and 1048576 bytes (1 MiB)\. Default is \fB33554432\fR (32 MiB)\.
 .TP
 \fBTERMINUSDB_SERVER_DB_PATH\fR
 Set the location of the storage volume to be used by \fBterminusdb\fR operations\. Can be addressed relative to current path using \fB\./\fR\fIpath\fR\. Default is \fB\./storage/db\fR\.
