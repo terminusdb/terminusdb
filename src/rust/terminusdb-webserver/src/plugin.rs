@@ -367,9 +367,9 @@ predicates! {
 
     /// Close an input stream before it reaches EOF.
     ///
-    /// Signature: `appserver_input_stream_close(+StreamId)`. Removes the
-    /// receiver from the registry, which makes the body-forwarding task stop
-    /// instead of retaining unread request bytes.
+    /// Signature: `appserver_input_stream_close(+StreamId)`. The
+    /// body-forwarding task stops when the receiver is gone, so unread request
+    /// bytes are not retained.
     #[module("$appserver")]
     pub semidet fn appserver_input_stream_close(_context, stream_id_term) {
         let stream_id: u64 = stream_id_term.get_ex()?;
