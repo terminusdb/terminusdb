@@ -1,5 +1,5 @@
 use std::os::raw::c_char;
-use swipl::fli::{PL_unify_stream, Sclose, Sfdopen, Ssetenc, IOENC_ENC_OCTET, IOENC_ENC_UTF8};
+use swipl::fli::{FliSuccess, PL_put_chars, PL_unify_stream, Sclose, Sfdopen, Ssetenc, IOENC_ENC_OCTET, IOENC_ENC_UTF8, PL_STRING, REP_ISO_LATIN_1};
 use swipl::prelude::*;
 use swipl::term::Nil;
 
@@ -346,7 +346,22 @@ predicates! {
                 registry.replace(stream_id, receiver);
                 let f = context.open_frame();
                 let tmp = f.new_term_ref();
-                tmp.put(&bytes[..]).map_err(|_| PrologError::Failure)?;
+                // Bytes go in one latin-1 char per byte: the convention octet
+                // streams produce everywhere else, so string_length measures
+                // bytes and octet-encoded copies stay byte-exact. A UTF-8 put
+                // would decode multibyte sequences into single wide chars and
+                // corrupt every non-ASCII body downstream.
+                let put_result = unsafe {
+                    PL_put_chars(
+                        tmp.term_ptr(),
+                        (PL_STRING | REP_ISO_LATIN_1) as i32,
+                        bytes.len(),
+                        bytes.as_ptr() as *const std::os::raw::c_char,
+                    )
+                };
+                if !put_result.is_success() {
+                    return Err(PrologError::Failure);
+                }
                 let result = data_term.unify(&tmp);
                 f.close();
                 result
