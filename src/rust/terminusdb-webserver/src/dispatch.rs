@@ -3343,9 +3343,9 @@ async fn dispatch_stream_request(
 }
 
 fn is_length_limit_error(error: &dyn std::error::Error) -> bool {
-    error.source().map_or(false, |source| {
-        source.is::<http_body_util::LengthLimitError>()
-    })
+    error
+        .source()
+        .is_some_and(|source| source.is::<http_body_util::LengthLimitError>())
 }
 
 fn apply_cors_headers(response: &mut Response<Body>, request_headers: &HeaderMap) {
