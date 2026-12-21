@@ -4,7 +4,8 @@
                   capture_http_output/3,
                   capture_http_output_raw/3,
                   parse_http_response/2,
-                  cgi_capture_hook/2
+                  cgi_capture_hook/2,
+                  string_to_utf8_bytes/3
               ]).
 
 :- use_module(library(uri)).

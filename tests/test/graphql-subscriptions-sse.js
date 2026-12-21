@@ -219,6 +219,25 @@ describe('GraphQL subscriptions over SSE', function () {
       expect(keys).to.include('name')
       cancelBody(res)
     })
+
+    it('delivers non-ASCII data in events byte-exactly', async function () {
+      const res = await subscribeSSE('subscription { Product_added { name } }')
+      const unicodeName = '日本-Åsa-café'
+      const eventPromise = waitForSSEEvent(res.body,
+        (e) => e.data?.Product_added, 5000)
+
+      await document.insert(agent, {
+        instance: [{
+          '@type': 'Product',
+          name: unicodeName,
+          description: 'unicode event payload',
+        }],
+      })
+
+      const event = await eventPromise
+      expect(event.data.Product_added.name).to.equal(unicodeName)
+      cancelBody(res)
+    })
   })
 
   describe('subscribe and receive _changed events', function () {
@@ -771,6 +790,103 @@ describe('GraphQL subscriptions over SSE', function () {
       expect(JSON.stringify(nextEvent)).to.include('_insertDocuments')
       const completeEvent = events.find(e => e._eventType === 'complete')
       expect(completeEvent).to.exist
+    })
+
+    async function collectSSEEvents (body, timeoutMs) {
+      const parser = parseSSEStream(body)
+      const events = []
+      const collectTimeout = new Promise((_resolve, reject) =>
+        setTimeout(() => { parser.cancel(); reject(new Error('SSE timeout')) }, timeoutMs || 10000))
+      await Promise.race([
+        (async () => {
+          while (true) {
+            const event = await parser.next()
+            if (event === null) break
+            events.push(event)
+          }
+        })(),
+        collectTimeout,
+      ])
+      return events
+    }
+
+    it('should execute mutation with variables over SSE', async function () {
+      const auth = 'Basic ' + Buffer.from(agent.user + ':' + agent.password).toString('base64')
+      const unicodeName = 'SSEVar-Åsa-日本語'
+      const res = await fetch(sseUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: auth,
+        },
+        body: JSON.stringify({
+          query: 'mutation($input: JSON!) { _insertDocuments(json: $input) }',
+          variables: {
+            input: {
+              '@type': 'Product',
+              name: unicodeName,
+              description: 'variables with unicode ö日本',
+            },
+          },
+        }),
+      })
+      expect(res.status).to.equal(200)
+      const events = await collectSSEEvents(res.body)
+      const nextEvent = events.find(e => e._eventType === 'next')
+      expect(nextEvent, 'next event').to.exist
+      expect(JSON.stringify(nextEvent)).to.include('_insertDocuments')
+      expect(JSON.stringify(nextEvent)).to.not.include('not defined')
+
+      const docResult = await document.get(agent, {
+        query: { type: 'Product', as_list: true },
+      })
+      const product = docResult.body.find((d) => d.name === unicodeName)
+      expect(product, 'document with exact unicode name from variables').to.exist
+    })
+
+    it('should execute query with variables over SSE', async function () {
+      const auth = 'Basic ' + Buffer.from(agent.user + ':' + agent.password).toString('base64')
+      const unicodeName = 'SSEVar-Åsa-日本語'
+      const res = await fetch(sseUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: auth,
+        },
+        body: JSON.stringify({
+          query: 'query($n: String!) { Product(filter: {name: {eq: $n}}) { name } }',
+          variables: { n: unicodeName },
+        }),
+      })
+      expect(res.status).to.equal(200)
+      const events = await collectSSEEvents(res.body)
+      const nextEvent = events.find(e => e._eventType === 'next')
+      expect(nextEvent, 'next event').to.exist
+      expect(JSON.stringify(nextEvent)).to.include(unicodeName)
+    })
+  })
+
+  describe('subscription input validation', function () {
+    it('rejects subscriptions carrying variables with a clear 400', async function () {
+      const auth = 'Basic ' + Buffer.from(agent.user + ':' + agent.password).toString('base64')
+      const res = await fetch(sseUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          Authorization: auth,
+        },
+        body: JSON.stringify({
+          query: 'subscription($n: String!) { Product_added { name } }',
+          variables: { n: 'x' },
+        }),
+      })
+      expect(res.status).to.equal(400)
+      const body = await res.text()
+      expect(body).to.include('variables')
+      cancelBody(res)
     })
   })
 

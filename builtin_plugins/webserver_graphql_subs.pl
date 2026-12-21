@@ -431,12 +431,14 @@ document_class_from_validation(Validation_Object, DocIRI, Class) :-
 
 %% read_request_body(+Request, -BodyString) is det.
 %%
-%% Reads body from buffered dict or raw input stream.
+%% Reads body from buffered dict or raw input stream. Either way the result
+%% is a byte-convention string (one char per byte): the buffered dict body is
+%% UTF-8-decoded text and converts back, stream chunks already are.
 read_request_body(Request, BodyString) :-
     (   get_dict(body, Request, BodyString0),
         ground(BodyString0),
         BodyString0 \= ""
-    ->  BodyString = BodyString0
+    ->  srv_http:string_to_utf8_bytes(BodyString0, BodyString, _)
     ;   get_dict(input_stream_id, Request, InputStreamId)
     ->  catch(drain_graphql_input(InputStreamId, BodyString), Error,
               (   Error = body_too_large
@@ -627,7 +629,7 @@ register_sse_subscription_authed(Request, StreamId, Mode, System_DB, Auth,
           )),
     (   nonvar(Response)
     ->  true
-    ;   (   sse_parse_body_query(BodyString, QueryString)
+    ;   (   sse_parse_body_query(BodyString, QueryString, HasVariables)
         ->  atom_string(BranchPathAtom, BranchPathRaw),
             resolve_absolute_string_descriptor(BranchPathAtom, Descriptor),
             (   is_system_descriptor(Descriptor),
@@ -647,14 +649,17 @@ register_sse_subscription_authed(Request, StreamId, Mode, System_DB, Auth,
                 (   OperationType == subscription
                 ->  string_length(BodyString, BodySize),
                     sse_subscription_max_body_size(SubscriptionMaxBodySize),
-                    (   BodySize > SubscriptionMaxBodySize
+                    (   HasVariables == true
+                    ->  sse_graphql_error_json("Subscriptions do not support variables — inline the values into the subscription document", "BAD_REQUEST", VarsErrJson),
+                        sse_json_response(Request, 400, VarsErrJson, Response)
+                    ;   BodySize > SubscriptionMaxBodySize
                     ->  sse_subscription_payload_too_large_response(Request, Response)
                     ;   register_sse_subscription_authorized(Request, StreamId, Mode, Descriptor,
                                                              Graphql_Context, Transaction,
                                                              QueryString, Auth, Response)
                     )
                 ;   execute_finite_operation_over_sse(Request, StreamId, Mode, System_DB, Auth,
-                                                      BranchPathAtom, QueryString, Response)
+                                                      BranchPathAtom, BodyString, Response)
                 )
             ;   sse_graphql_error_json("Access not authorised", "FORBIDDEN", ErrJson),
                 sse_json_response(Request, 403, ErrJson, Response)
@@ -682,13 +687,15 @@ graphql_finite_method(System_DB, Auth, BranchPathAtom, Method) :-
     ).
 
 %% execute_finite_operation_over_sse(+Request, +StreamId, +Mode, +System_DB,
-%%   +Auth, +BranchPathAtom, +QueryString, -Response) is det.
+%%   +Auth, +BranchPathAtom, +BodyString, -Response) is det.
 %%
 %% Executes a query or mutation and returns the result as a "next" event
 %% followed by a "complete" event over the SSE stream, then closes.
 %% Descriptor resolution and read access check are done by the caller.
+%% The original body passes through verbatim: variables and operationName
+%% belong to the operation and juniper resolves them.
 execute_finite_operation_over_sse(Request, StreamId, Mode, System_DB, Auth,
-                                   BranchPathAtom, QueryString, Response) :-
+                                   BranchPathAtom, BodyString, Response) :-
     graphql_finite_method(System_DB, Auth, BranchPathAtom, GraphqlMethod),
     (   get_dict(query, Request, UrlQuery),
         UrlQuery \= "",
@@ -696,11 +703,9 @@ execute_finite_operation_over_sse(Request, StreamId, Mode, System_DB, Auth,
     ->  uri_query_components(UrlQuery, Search)
     ;   Search = []
     ),
-    with_output_to(string(RequestBody),
-        json_write_dict(current_output, _{query: QueryString}, [as(string), width(0)])),
-    string_length(RequestBody, Content_Length),
+    string_length(BodyString, Content_Length),
     setup_call_cleanup(
-        open_string(RequestBody, BodyIn),
+        open_string(BodyString, BodyIn),
         (   catch(
                 (   param_value_search_optional(Search, compress_ids, boolean, true, Compress_Ids),
                     param_value_search_optional(Search, xsd, non_empty_atom, '1.1', Xsd_Raw),
@@ -888,12 +893,16 @@ sse_validation_error_response(Request, StreamId, Mode, ErrorJson, Response) :-
 %% there is no broadcast subscription yet (the error occurs before
 %% subscription registration).
 send_validation_error_and_close(StreamId, Mode, ErrorJson) :-
+    % Payloads are Unicode text but the raw stream is an 8-bit channel:
+    % encode to UTF-8 bytes or non-ASCII results corrupt or vanish.
     (   Mode == ndjson
-    ->  format(string(NextLine), "~w~n", [ErrorJson]),
-        catch('$appserver':appserver_stream_send_raw(StreamId, NextLine), _, true),
+    ->  format(string(NextText), "~w~n", [ErrorJson]),
+        srv_http:string_to_utf8_bytes(NextText, NextWire, _),
+        catch('$appserver':appserver_stream_send_raw(StreamId, NextWire), _, true),
         catch('$appserver':appserver_stream_send_raw(StreamId, "\n"), _, true)
-    ;   format(string(NextLine), "event: next~ndata: ~w~n~n", [ErrorJson]),
-        catch('$appserver':appserver_stream_send_raw(StreamId, NextLine), _, true),
+    ;   format(string(NextText), "event: next~ndata: ~w~n~n", [ErrorJson]),
+        srv_http:string_to_utf8_bytes(NextText, NextWire, _),
+        catch('$appserver':appserver_stream_send_raw(StreamId, NextWire), _, true),
         format(string(CompleteLine), "event: complete~ndata: ~n~n", []),
         catch('$appserver':appserver_stream_send_raw(StreamId, CompleteLine), _, true)
     ),
@@ -1017,14 +1026,20 @@ sse_extract_branch_path(Request, BranchPath) :-
     get_dict(path, Params, BranchPath),
     BranchPath \= "".
 
-%% sse_parse_body_query(+BodyString, -QueryString) is semidet.
+%% sse_parse_body_query(+BodyString, -QueryString, -HasVariables) is semidet.
 %%
 %% Parses JSON body and extracts the query field. Fails on invalid JSON.
-sse_parse_body_query(BodyString, QueryString) :-
+%% HasVariables is true when the body carries a non-empty variables object.
+sse_parse_body_query(BodyString, QueryString, HasVariables) :-
     catch((   atom_string(BodyAtom, BodyString),
                atom_json_dict(BodyAtom, BodyDict, [])), _, fail),
     get_dict(query, BodyDict, QueryString),
-    QueryString \= "".
+    QueryString \= "",
+    (   get_dict(variables, BodyDict, Vars),
+        is_dict(Vars),
+        dict_pairs(Vars, _, [_|_])
+    ->  HasVariables = true
+    ;   HasVariables = false).
 
 graphql_payload_too_large_response(Request, Response) :-
     max_body_size(MaxBodySize),
@@ -1693,24 +1708,27 @@ test(extract_branch_path_fails_without_path_in_params) :-
 %% sse_parse_body_query parses a JSON body string and extracts the query field.
 
 test(parse_body_query_valid) :-
-    sse_parse_body_query('{"query":"subscription { Product_added { _id } }"}', Query),
+    sse_parse_body_query('{"query":"subscription { Product_added { _id } }"}', Query, false),
     Query == "subscription { Product_added { _id } }".
 
 test(parse_body_query_with_variables) :-
-    sse_parse_body_query('{"query":"subscription { X { _id } }","variables":{}}', Query),
+    sse_parse_body_query('{"query":"subscription { X { _id } }","variables":{}}', Query, false),
     Query == "subscription { X { _id } }".
 
+test(parse_body_query_detects_nonempty_variables) :-
+    sse_parse_body_query('{"query":"subscription { X { _id } }","variables":{"a":1}}', _, true).
+
 test(parse_body_query_empty_query_fails) :-
-    \+ sse_parse_body_query('{"query":""}', _).
+    \+ sse_parse_body_query('{"query":""}', _, _).
 
 test(parse_body_query_missing_query_fails) :-
-    \+ sse_parse_body_query('{"variables":{}}', _).
+    \+ sse_parse_body_query('{"variables":{}}', _, _).
 
 test(parse_body_query_invalid_json_fails) :-
-    \+ sse_parse_body_query('not json', _).
+    \+ sse_parse_body_query('not json', _, _).
 
 test(parse_body_query_empty_string_fails) :-
-    \+ sse_parse_body_query('', _).
+    \+ sse_parse_body_query('', _, _).
 
 %% sse_json_response builds a JSON response dict with CORS headers.
 
