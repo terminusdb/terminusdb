@@ -1,5 +1,8 @@
 use std::os::raw::c_char;
-use swipl::fli::{FliSuccess, PL_put_chars, PL_unify_stream, Sclose, Sfdopen, Ssetenc, IOENC_ENC_OCTET, IOENC_ENC_UTF8, PL_STRING, REP_ISO_LATIN_1};
+use swipl::fli::{
+    FliSuccess, PL_put_chars, PL_unify_stream, Sclose, Sfdopen, Ssetenc, IOENC_ENC_OCTET,
+    IOENC_ENC_UTF8, PL_STRING, REP_ISO_LATIN_1,
+};
 use swipl::prelude::*;
 use swipl::term::Nil;
 
