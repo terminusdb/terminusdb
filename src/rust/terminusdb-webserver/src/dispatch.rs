@@ -94,6 +94,7 @@ fn normalize_dispatch_path(raw_path: &str) -> String {
 #[derive(Debug)]
 enum DecompressionError {
     TooLarge,
+    UnsupportedEncoding(String),
     Invalid(String),
 }
 
@@ -130,7 +131,7 @@ fn decompress_request_body(
             // so we use ZlibDecoder rather than raw DeflateDecoder.
             decompress_limited(ZlibDecoder::new(body), "deflate", *MAX_BODY_SIZE)
         }
-        Some(encoding) => Err(DecompressionError::Invalid(format!(
+        Some(encoding) => Err(DecompressionError::UnsupportedEncoding(format!(
             "unsupported Content-Encoding: {}",
             encoding
         ))),
@@ -2626,8 +2627,12 @@ async fn dispatch_request_via_pipe(
         Err(DecompressionError::TooLarge) => {
             return request_body_too_large_response(&parts.headers).into_response()
         }
+        Err(DecompressionError::UnsupportedEncoding(msg)) => {
+            return api_client_error_response(&msg, StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                .into_response()
+        }
         Err(DecompressionError::Invalid(msg)) => {
-            return plugin_error_response(&msg).into_response()
+            return api_client_error_response(&msg, StatusCode::BAD_REQUEST).into_response()
         }
     };
 
@@ -3389,6 +3394,21 @@ fn request_body_too_large_response(request_headers: &HeaderMap) -> Response<Body
         .unwrap();
     apply_cors_headers(&mut response, request_headers);
     response
+}
+
+/// Return a JSON error response for a client-side request error.
+fn api_client_error_response(message: &str, status: StatusCode) -> Response<Body> {
+    let body = json!({
+        "@type": "api:ErrorResponse",
+        "api:status": "api:failure",
+        "api:error": {"@type": "api:BadRequest"},
+        "api:message": message
+    });
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
 }
 
 /// Return a JSON error response.
