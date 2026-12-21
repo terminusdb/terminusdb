@@ -3362,7 +3362,7 @@ fn apply_cors_headers(response: &mut Response<Body>, request_headers: &HeaderMap
         );
         headers.insert(
             header::ACCESS_CONTROL_ALLOW_HEADERS,
-            HeaderValue::from_static("Authorization, Authorization-Remote, Accept, Accept-Encoding, Accept-Language, Host, Origin, Referer, Content-Type, Content-Length, Content-Range, Content-Disposition, Content-Description, X-HTTP-METHOD-OVERRIDE"),
+            HeaderValue::from_static("Authorization, Authorization-Remote, Accept, Accept-Encoding, Accept-Language, Host, Origin, Referer, Content-Type, Content-Length, Content-Encoding, Content-Range, Content-Disposition, Content-Description, X-HTTP-METHOD-OVERRIDE"),
         );
         headers.insert(
             header::ACCESS_CONTROL_MAX_AGE,
