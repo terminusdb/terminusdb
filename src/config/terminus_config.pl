@@ -121,7 +121,15 @@ worker_amount(Value) :-
 
 :- table max_body_size/1 as shared.
 max_body_size(Value) :-
-    getenv_default_number('TERMINUSDB_MAX_BODY_SIZE', 33554432, Value).
+    (   getenv('TERMINUSDB_MAX_BODY_SIZE', Atom_Value)
+    ->  (   atom_number(Atom_Value, Number),
+            integer(Number),
+            Number >= 0
+        ->  Value = Number
+        ;   print_message(error, format('TERMINUSDB_MAX_BODY_SIZE must be a non-negative integer number of bytes, got "~w"', [Atom_Value])),
+            throw(error(domain_error(non_negative_integer, Atom_Value), _))
+        )
+    ;   Value = 33554432).
 
 :- table max_transaction_retries/1 as shared.
 max_transaction_retries(Value) :-
