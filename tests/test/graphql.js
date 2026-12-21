@@ -3042,4 +3042,64 @@ query EverythingQuery {
       expect(person.age).to.equal(25)
     })
   })
+
+  describe('UTF-8 request body handling', function () {
+    // Non-ASCII bodies travel as octet strings through read_string/open_string
+    // into the Rust FFI, which reads bytes verbatim. These tests pin byte-exactness
+    // across both latin-1-range (2-byte UTF-8) and wide (3-byte) codepoints — a
+    // regression here corrupts the body before juniper ever parses it.
+    const unicodeName = 'Åsa Öst-Gödel 日本語'
+
+    async function readbackPerson (name) {
+      const docResult = await document.get(agent, {
+        query: { type: 'Person', as_list: true },
+      })
+      return docResult.body.find((d) => d.name === name)
+    }
+
+    it('round-trips non-ASCII string literals in mutations', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const mutation = `mutation($input: JSON!) {
+        _commitInfo(author: "Åsa Öst", message: "insert 日本語")
+        _insertDocuments(json: $input)
+      }`
+      const variables = {
+        input: {
+          '@type': 'Person',
+          name: unicodeName,
+          age: '40',
+          order: 9,
+        },
+      }
+
+      const res = await agent.post(graphqlPath).send({ query: mutation, variables })
+      expect(res.status).to.equal(200)
+      expect(res.body.errors, JSON.stringify(res.body.errors)).to.be.undefined
+
+      const person = await readbackPerson(unicodeName)
+      expect(person, 'document with exact unicode name').to.exist
+    })
+
+    it('matches non-ASCII filter literals in queries', async function () {
+      const FILTER_QUERY = gql`
+ query UnicodeFilter {
+    Person(filter: {name: {eq: "${unicodeName}"}}) {
+        name
+    }
+}`
+      const result = await client.query({ query: FILTER_QUERY, fetchPolicy: 'no-cache' })
+      expect(result.data.Person).to.deep.equal([{ name: unicodeName }])
+    })
+
+    it('accepts non-ASCII GraphQL source text', async function () {
+      const COMMENTED_QUERY = gql`
+ query CommentedUnicode {
+    Person(filter: {name: {eq: "${unicodeName}"}}) {
+        name # Gödel 日本語
+    }
+}`
+      const result = await client.query({ query: COMMENTED_QUERY, fetchPolicy: 'no-cache' })
+      expect(result.data.Person).to.deep.equal([{ name: unicodeName }])
+    })
+  })
 })
