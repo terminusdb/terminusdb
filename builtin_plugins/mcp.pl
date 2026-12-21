@@ -1253,7 +1253,13 @@ mcp_graphql(System_DB, Auth, Path, Query, Variables, Mode,
     with_output_to(string(Body),
                    json_write_dict(current_output, Body_Dict,
                                    [width(0)])),
-    (   catch('$graphql':get_operation_type_from_body(Ctx, Body, Op),
+    % Octet-string convention (same as docs_json_stream): each code point
+    % is one raw UTF-8 byte — classification and execution both parse
+    % byte-level, and the FFI extracts raw bytes from the string as-is.
+    string_codes(Body, Codes),
+    once(phrase(utf8_codes(Codes), Bytes)),
+    string_codes(Byte_Body, Bytes),
+    (   catch('$graphql':get_operation_type_from_body(Ctx, Byte_Body, Op),
               _, fail)
     ->  true
     ;   Op = mutation),
@@ -1262,11 +1268,6 @@ mcp_graphql(System_DB, Auth, Path, Query, Variables, Mode,
                   read_only_graphql(Op),
                   'query is read-only — route GraphQL mutations through write: {"name":"write","arguments":{"action":"graphql","resource":"<path>","query":"<mutation>","commit_info":{"author":…,"message":…}}}'))
     ;   true),
-    % Octet-string convention (same as docs_json_stream): each code point
-    % is one raw UTF-8 byte — the graphql engine parses bodies byte-level.
-    string_codes(Body, Codes),
-    once(phrase(utf8_codes(Codes), Bytes)),
-    string_codes(Byte_Body, Bytes),
     (   catch(
             setup_call_cleanup(
                 open_string(Byte_Body, In),
@@ -3915,6 +3916,34 @@ test(query_graphql_read_query,
     dispatch(Auth, System, Req, http, R),
     \+ get_dict(isError, R.result, true),
     is_dict(R.result.structuredContent.response).
+
+test(query_graphql_read_query_utf8,
+     [setup((setup_temp_store(State),
+             create_db_with_test_schema(admin, mcpgqlu8))),
+      cleanup(teardown_temp_store(State))]) :-
+    superuser(Auth),
+    open_descriptor(system_descriptor{}, System),
+    tool_call("query",
+              _{action:"graphql", path:"admin/mcpgqlu8",
+                query:"{ Person { name } } # Gödel 日本語"},
+              95, Req),
+    dispatch(Auth, System, Req, http, R),
+    \+ get_dict(isError, R.result, true),
+    is_dict(R.result.structuredContent.response).
+
+test(query_graphql_rejects_mutation_utf8,
+     [setup((setup_temp_store(State),
+             create_db_with_test_schema(admin, mcpgqlu8mut))),
+      cleanup(teardown_temp_store(State))]) :-
+    superuser(Auth),
+    open_descriptor(system_descriptor{}, System),
+    tool_call("query",
+              _{action:"graphql", path:"admin/mcpgqlu8mut",
+                query:"mutation { _commitInfo(author:\"ä\") }"},
+              96, Req),
+    dispatch(Auth, System, Req, http, R),
+    get_dict(isError, R.result, true),
+    once(sub_string(R.result.structuredContent.hint, _, _, _, "write")).
 
 test(query_graphql_error_surfaces_graphql_errors,
      [setup((setup_temp_store(State),
