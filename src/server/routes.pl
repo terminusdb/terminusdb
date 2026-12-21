@@ -3589,9 +3589,18 @@ http:location(graphql,api(graphql),[]).
                  methods([options,get,post])]).
 
 graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
-    memberchk(input(Input), Request),
     memberchk(content_type(Content_Type), Request),
-    memberchk(content_length(Content_Length), Request),
+    % Chunked bodies have no declared length and the raw input stream is
+    % still framed, so they must be read through http_read_data/3, which
+    % de-frames and caps them. Content-Length bodies keep the zero-copy path.
+    (   memberchk(content_length(Content_Length), Request)
+    ->  memberchk(input(Input), Request)
+    ;   memberchk(transfer_encoding(chunked), Request)
+    ->  http_read_data(Request, ChunkedBody, [to(string), input_encoding(octet)]),
+        open_string(ChunkedBody, Input),
+        string_length(ChunkedBody, Content_Length)
+    ;   throw(error(missing_content_length, _))
+    ),
     (   memberchk(search(Search), Request)
     ->  true
     ;   Search = []),

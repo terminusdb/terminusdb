@@ -255,6 +255,11 @@ describe('Request body limit', function () {
         expectAccepted(response)
       })
 
+      it('accepts a chunked GraphQL body at the configured limit', async function () {
+        const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP), { chunked: true })
+        expectAccepted(response)
+      })
+
       it('refuses a GraphQL body over the configured limit', async function () {
         const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP + 1))
         expectGraphqlPayloadTooLarge(response)
