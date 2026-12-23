@@ -3631,6 +3631,7 @@ graphql_handler(Method, Path_Atom, Request, System_DB, Auth) :-
 
 handle_graphql_error(error(resource_error(max_request_size), context(_, payload_too_large(MaxBodySize))), Request) :-
     !,
+    hold_connection(Request),
     format(string(Msg), "Request body exceeds the configured limit of ~d bytes (TERMINUSDB_MAX_BODY_SIZE)", [MaxBodySize]),
     format('Connection: close~n'),
     cors_reply_json(Request,
@@ -3786,11 +3787,30 @@ cors_handler(_Method, Goal, _Options, R) :-
                 },
                [status(500), width(0)]).
 
+/*
+ * hold_connection(+Request) is det.
+ *
+ * The HTTP library of SWI-Prolog closes the connection right after the answer
+ * to a refused body. The client may still be sending, and closing then resets
+ * the connection, so that the client can lose the answer. This keeps the
+ * connection open a little longer, without reading the rest of the body. The
+ * Rust backend does the same for every connection, and has no pool.
+ */
+hold_connection(Request) :-
+    memberchk(pool(client(_, _, Input, _)), Request),
+    stream_property(Input, file_no(File_No)),
+    '$appserver':appserver_hold_connection(File_No),
+    !.
+hold_connection(_Request).
+
 % Evil mechanism for catching, putting CORS headers and re-throwing.
 cors_catch(Request, Goal) :-
     catch(Goal,
           E,
           (
+              (   E = error(resource_error(max_request_size), _)
+              ->  hold_connection(Request)
+              ;   true),
               write_cors_headers(Request),
               customise_exception(E)
           )),
