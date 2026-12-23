@@ -111,6 +111,42 @@ function postBody (port, requestPath, body, options = {}) {
   })
 }
 
+/**
+ * Sends most of a body, waits for the answer, and then sends the rest. Closing
+ * the connection too early resets it, which shows as an error here.
+ */
+function postBodyPastTheAnswer (port, requestPath, body) {
+  const head = [
+    `POST ${requestPath} HTTP/1.1`,
+    `Host: 127.0.0.1:${port}`,
+    'Authorization: Basic ' + Buffer.from(`admin:${PASSWORD}`).toString('base64'),
+    'Content-Type: application/json',
+    `Content-Length: ${body.length}`,
+    'Connection: close',
+    '',
+    '',
+  ].join('\r\n')
+  const rest = body.length - 100
+
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ port, host: '127.0.0.1', allowHalfOpen: true })
+    let answer = ''
+    socket.setTimeout(10000, () => socket.destroy(new Error('request timeout')))
+    socket.on('error', reject)
+    socket.on('data', chunk => {
+      if (answer === '') {
+        setTimeout(() => socket.write(body.subarray(rest), () => setTimeout(() => {
+          socket.destroy()
+          resolve(Number(answer.match(/^HTTP\/1\.1 (\d+)/)[1]))
+        }, 100)), 200)
+      }
+      answer += chunk
+    })
+    socket.write(head)
+    socket.write(body.subarray(0, rest))
+  })
+}
+
 function expectAccepted (response) {
   expect(response.status, response.text).to.equal(200)
 }
@@ -263,6 +299,12 @@ describe('Request body limit', function () {
       it('refuses a GraphQL body over the configured limit', async function () {
         const response = await postBody(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(CAP + 1))
         expectGraphqlPayloadTooLarge(response)
+      })
+
+      it('answers a client that is still sending a refused body', async function () {
+        const length = CAP * 2
+        expect(await postBodyPastTheAnswer(port, `/api/db/admin/past-${backend}`, dbCreateBody(length))).to.equal(413)
+        expect(await postBodyPastTheAnswer(port, `/api/graphql/admin/woql-${backend}`, graphqlBody(length))).to.equal(413)
       })
 
       if (backend === 'rust') {

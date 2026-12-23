@@ -4,6 +4,7 @@
 //! SWI-Prolog process and is loaded through the existing `librust.dylib`.
 
 pub mod config;
+pub mod connection;
 pub mod dispatch;
 pub mod index_handoff;
 pub mod indexer;
@@ -19,4 +20,5 @@ pub fn install() {
     crate::log::install_log_shim();
     plugin::register();
     indexer::register();
+    connection::register();
 }
