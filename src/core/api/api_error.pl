@@ -2799,17 +2799,19 @@ api_document_error_jsonld(Type,error(query_error(missing_type(Query)),_), JSON) 
              'api:error' : _{ '@type' : 'api:QueryMissingType'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_property_for_type(Type, Prop)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_property_for_type(Class, Prop)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains an unrecognised property ~q for type ~q", [Prop, Type]),
+    format(string(Msg), "Query contains an unrecognised property ~q for type ~q", [Prop, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:QueryUnrecognizedPropertyForType'},
+             'api:error' : _{ '@type' : 'api:QueryUnrecognizedPropertyForType',
+                              'api:property' : Prop,
+                              'api:type' : Class},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(casting_error(Query, Type)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(casting_error(Query, Class)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains a value ~q which can not be cast to the given type ~q", [Query, Type]),
+    format(string(Msg), "Query contains a value ~q which can not be cast to the given type ~q", [Query, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryCastingError'},
@@ -2831,25 +2833,25 @@ api_document_error_jsonld(Type,error(query_error(regex_not_valid(Regex)),_), JSO
              'api:error' : _{ '@type' : 'api:QueryRegexInvalid'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(get_documents,error(query_error(regex_against_non_string(Type, Regex)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(regex_against_non_string(Class, Regex)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains a regex ~q which is attempting to match a ~q", [Regex,Type]),
+    format(string(Msg), "Query contains a regex ~q which is attempting to match a ~q", [Regex,Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryRegexNotAString'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_query_format_for_datatype(Type, Query)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_query_format_for_datatype(Class, Query)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query format ~q is invalid for type ~q", [Query,Type]),
+    format(string(Msg), "Query format ~q is invalid for type ~q", [Query,Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryInvalidFormat'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_type(Type)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_type(Class)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query has an unknown type ~q", [Type]),
+    format(string(Msg), "Query has an unknown type ~q", [Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryUnknownType'},
@@ -2863,9 +2865,9 @@ api_document_error_jsonld(Type,error(query_error(not_a_query_document_list(Docum
              'api:error' : _{ '@type' : 'api:QueryOneOfNotDocumentList'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(not_a_subclass(Type, Query_Type_Ex)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(not_a_subclass(Class, Query_Type_Ex)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query provided a type ~q which was not subsumed by documents of type ~q.", [Query_Type_Ex, Type]),
+    format(string(Msg), "Query provided a type ~q which was not subsumed by documents of type ~q.", [Query_Type_Ex, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryTypeNotSubsumed'},

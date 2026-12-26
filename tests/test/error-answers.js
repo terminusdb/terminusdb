@@ -222,4 +222,15 @@ describe('error-answers', function () {
       expect(body.map((d) => d['@id'])).to.deep.equal(['Person/ann', 'Person/bob'])
     })
   })
+
+  describe('templates', function () {
+    it('names the property and the class of a template', async function () {
+      const body = await refused(
+        agent.post(`/api/document/${path}`).set('X-HTTP-Method-Override', 'GET')
+          .send({ query: { '@type': 'Person', no_such_property: 'x' } }),
+        400, 'api:QueryUnrecognizedPropertyForType')
+      expect(body['api:message']).to.include('no_such_property').and.to.include('Person')
+      expect(body['api:error']['api:property']).to.equal('no_such_property')
+    })
+  })
 })
