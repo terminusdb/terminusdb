@@ -3023,8 +3023,7 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
                        is_dict(Path)),
                    error(diff_without_path, _)),
             (   Operation = document
-            ->  assert_diffable(before, Before),
-                assert_diffable(after, After),
+            ->  assert_comparable(Before, After),
                 api_diff(System_DB, Auth, Before, After, Patch, Options)
             ;   Operation = versioned_document
             ->  api_diff_id(System_DB, Auth, Path, Before_Version,
@@ -3042,10 +3041,17 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
         )
     ).
 
-assert_diffable(Name, Value) :-
-    strip_wire_hints(Value, Bare),
-    die_if(number(Bare),
-           error(diff_of_number(Name), _)).
+% No patch turns an object or a list into a number, so an answer would say that they are equal.
+assert_comparable(Before, After) :-
+    strip_wire_hints(After, Bare_After),
+    die_if((   number(Bare_After),
+               container_type(Before, Type)),
+           error(diff_with_number(after, Type), _)).
+
+container_type(Value, object) :-
+    is_dict(Value).
+container_type(Value, array) :-
+    is_list(Value).
 
 %%%%%%%%%%%%%%%%%%%% Changes handler %%%%%%%%%%%%%%%%%%%%%%%%%
 :- tdb_http_handler(api(changes/Path), cors_handler(Method, changes_handler(Path)),

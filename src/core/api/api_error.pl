@@ -1959,14 +1959,14 @@ api_error_jsonld_(diff, error(diff_without_path, _), JSON) :-
              'api:error' : _{ '@type' : "api:MissingParameter",
                               'api:parameter' : path}
             }.
-api_error_jsonld_(diff, error(diff_of_number(Param), _), JSON) :-
-    format(string(Msg), "Expected parameter '~s' of type 'object' but found a number", [Param]),
+api_error_jsonld_(diff, error(diff_with_number(Param, Type), _), JSON) :-
+    format(string(Msg), "Expected parameter '~s' of type '~s' but found a number: an ~s can not be compared with a number", [Param, Type, Type]),
     JSON = _{'@type' : 'api:DiffErrorResponse',
              'api:status' : "api:failure",
              'api:message' : Msg,
              'api:error' : _{ '@type' : "api:BadParameterType",
                               'api:parameter' : Param,
-                              'api:expected_type' : object}
+                              'api:expected_type' : Type}
             }.
 api_error_jsonld_(diff, Error, JSON) :-
     api_document_error_jsonld(diff, Error, JSON).

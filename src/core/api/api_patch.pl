@@ -140,7 +140,10 @@ api_diff(System_DB, Auth, Before, After, Diff, Options) :-
     do_or_die((ground(Before),
                ground(After)),
               error(unground_patch, _)),
-    do_or_die(simple_diff(Before,After,Diff,Options),
+    % A number is the same number with and without its wire tag, and only the bare one can be answered.
+    strip_wire_hints(Before, Bare_Before),
+    strip_wire_hints(After, Bare_After),
+    do_or_die(simple_diff(Bare_Before,Bare_After,Diff,Options),
               error(unable_to_diff_documents, _)).
 
 coerce_to_commit(Branch_Descriptor, Commit_Or_Version, Commit_Id) :-

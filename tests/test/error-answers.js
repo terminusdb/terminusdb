@@ -255,11 +255,42 @@ describe('error-answers', function () {
       }
     })
 
-    it('refuses a number to compare', async function () {
-      for (const number of ['1', '1.5']) {
-        for (const [member, body] of [['before', `{"before":${number},"after":{}}`], ['after', `{"before":{},"after":${number}}`]]) {
-          const r = await refused(agent.post('/api/diff').type('json').send(body), 400, 'api:BadParameterType')
-          expect(r['api:error']['api:parameter']).to.equal(member)
+    // The digits are compared as text, because a double cannot hold them.
+    async function difference (before, after) {
+      const r = await agent.post('/api/diff').type('json').send(`{"before":${before},"after":${after}}`)
+        .buffer(true).parse(text)
+      expect(r.status, r.body).to.equal(200)
+      return r.body.replace(/\s/g, '')
+    }
+
+    it('compares numbers, and writes them as they were sent', async function () {
+      for (const [before, after] of [
+        ['1', '2'], ['-1', '1'], ['0', 'null'], ['null', '7'],
+        ['9007199254740993', '-12345678901234567890'],
+        ['1.5', '2.5'], ['-0.12345678901234567891', '12345678901234567890.125'], ['1', '1.5'],
+        ['1', '"1"'], ['"1.5"', '1.5'], ['1.5', '[1.5]'], ['1', '{"a":1.5}'],
+      ]) {
+        const swap = `{"@after":${after},"@before":${before},"@op":"SwapValue"}`
+        expect(await difference(before, after)).to.equal(swap)
+        expect(await difference(`{"a":${before}}`, `{"a":${after}}`)).to.equal(`{"a":${swap}}`)
+        expect(await difference(`{"a":{"b":${before}}}`, `{"a":{"b":${after}}}`)).to.equal(`{"a":{"b":${swap}}}`)
+        expect(await difference(`["x",${before}]`, `["x",${after}]`)).to.include(`{"@after":${after},"@before":${before},"@op":"SwapValue"}`)
+      }
+    })
+
+    it('finds no difference between equal numbers', async function () {
+      for (const [before, after] of [['1', '1'], ['1.5', '1.50'], ['1', '1.0'], ['12345678901234567890', '12345678901234567890']]) {
+        expect(await difference(before, after)).to.equal('"matches"')
+        expect(await difference(`{"a":${before}}`, `{"a":${after}}`)).to.equal('{}')
+      }
+    })
+
+    it('refuses a number after an object or a list', async function () {
+      for (const [before, type] of [['{}', 'object'], ['{"a":1.5}', 'object'], ['[1.5]', 'array']]) {
+        for (const number of ['1', '1.5']) {
+          const body = await refused(
+            agent.post('/api/diff').type('json').send(`{"before":${before},"after":${number}}`), 400, 'api:BadParameterType')
+          expect(body['api:error']).to.include({ 'api:parameter': 'after', 'api:expected_type': type })
         }
       }
     })
