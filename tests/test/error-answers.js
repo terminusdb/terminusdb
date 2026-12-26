@@ -223,6 +223,34 @@ describe('error-answers', function () {
     })
   })
 
+  describe('documents without a schema', function () {
+    let raw
+
+    before(async function () {
+      raw = `${agent.orgName}/${util.randomString()}`
+      await answer(agent.post(`/api/db/${raw}`).send({ label: 'raw', comment: '', schema: false }), 200)
+      await answer(agent.post(`/api/triples/${raw}/local/branch/main/instance`)
+        .send({ commit_info: commitInfo, turtle: '<terminusdb:///data/x> <terminusdb:///schema#p> "v" .' }), 200)
+    })
+
+    after(async function () {
+      await agent.delete(`/api/db/${raw}`)
+    })
+
+    it('reads a document that has no type', async function () {
+      const { body } = await answer(agent.get(`/api/document/${raw}?id=x`), 200)
+      expect(body.p).to.equal('v')
+      const ids = await answer(agent.get(`/api/document/${raw}?ids=["x"]&format=ids&as_list=true`), 200)
+      expect(ids.body).to.deep.equal(['x'])
+    })
+
+    it('refuses it where the answer cannot show it, and when it is gone', async function () {
+      await refused(agent.get(`/api/document/${raw}?id=x&identifiers=false`), 404, 'api:DocumentNotFound')
+      await answer(agent.post(`/api/triples/${raw}/local/branch/main/instance`).send({ commit_info: commitInfo, turtle: '' }), 200)
+      await refused(agent.get(`/api/document/${raw}?id=x`), 404, 'api:DocumentNotFound')
+    })
+  })
+
   describe('templates', function () {
     it('names the property and the class of a template', async function () {
       const body = await refused(

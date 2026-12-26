@@ -441,16 +441,27 @@ api_document_exists(schema, Transaction, Id) :-
 api_document_exists(instance, Transaction, Id) :-
     document_exists(Transaction, Id).
 
-assert_documents_exist(Graph_Type, Transaction, Ids) :-
-    exclude(api_document_exists(Graph_Type, Transaction), Ids, Missing),
+% The answers for one id and for format=ids can show a document that has no type, as long as
+% they keep the identifiers.
+shown_document_exists(instance, Transaction, Config, Id) :-
+    \+ strip_identifiers(Config),
+    !,
+    untyped_document_exists(Transaction, Id).
+shown_document_exists(Graph_Type, Transaction, _Config, Id) :-
+    api_document_exists(Graph_Type, Transaction, Id).
+
+:- meta_predicate assert_documents_exist(1, +).
+assert_documents_exist(Exists, Ids) :-
+    exclude(Exists, Ids, Missing),
     die_if(Missing \= [], error(documents_not_found(Missing), _)).
 
 % A listing by ids has no place for an error once its first byte is written.
-assert_selected_documents_exist(Graph_Type, Transaction, Id, Ids, Query) :-
+:- meta_predicate assert_selected_documents_exist(1, +, +, +).
+assert_selected_documents_exist(Exists, Id, Ids, Query) :-
     (   ground(Ids),
         var(Id),
         var(Query)
-    ->  assert_documents_exist(Graph_Type, Transaction, Ids)
+    ->  assert_documents_exist(Exists, Ids)
     ;   true).
 
 api_print_document(Graph_Type, Transaction, Id, Config) :-
@@ -2478,7 +2489,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type,
         )
     ;   true
     ),
-    assert_selected_documents_exist(Graph_Type, Transaction, Id, Ids, Query),
+    assert_selected_documents_exist(api_document_exists(Graph_Type, Transaction), Id, Ids, Query),
     embedding_document_types(Transaction, Graph_Type, Id, Ids, Type, Query,
                              DocTypes),
     list_to_set(DocTypes, _UniqueTypes),
@@ -2497,7 +2508,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type,
                             Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version,
                 Transaction),
-    assert_selected_documents_exist(Graph_Type, Transaction, Id, Ids, Query),
+    assert_selected_documents_exist(api_document_exists(Graph_Type, Transaction), Id, Ids, Query),
     embedding_document_types(Transaction, Graph_Type, Id, Ids, Type, Query,
                              DocTypes),
     list_to_set(DocTypes, _UniqueTypes),
@@ -2511,7 +2522,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type, Que
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
-    assert_selected_documents_exist(Graph_Type, Transaction, Id, Ids, Query),
+    assert_selected_documents_exist(shown_document_exists(Graph_Type, Transaction, Config), Id, Ids, Query),
     get_dict(as_list, Config, As_List),
     call(Initial_Goal, As_List),
     json_stream_start(Config, Stream_Started),
@@ -2524,7 +2535,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type, Que
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
-    assert_selected_documents_exist(Graph_Type, Transaction, Id, Ids, Query),
+    assert_selected_documents_exist(api_document_exists(Graph_Type, Transaction), Id, Ids, Query),
     format_read_documents(Format, Transaction, Graph_Type, Id, Ids, Type, Query, Config, Actual_Data_Version).
 api_read_document_selector(System_DB, Auth, Path, Graph_Type, _Id, _Ids, Type, Query, Config, Requested_Data_Version, Actual_Data_Version, Initial_Goal) :-
     nonvar(Query),
@@ -2577,7 +2588,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, _Ids, _Type, _
         ),
         json_stream_end(Config)
     ;   % Non-as_list mode: standard 404 on missing document
-        do_or_die(api_document_exists(Graph_Type, Transaction, Id),
+        do_or_die(shown_document_exists(Graph_Type, Transaction, Config, Id),
                   error(document_not_found(Id), _)),
         % Write Link header if schema @context has a string URI
         (   catch(
@@ -2601,7 +2612,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, _Id, Ids, _Type, _
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
-    assert_documents_exist(Graph_Type, Transaction, Ids),
+    assert_documents_exist(api_document_exists(Graph_Type, Transaction), Ids),
     get_dict(as_list, Config, As_List),
     call(Initial_Goal, As_List),
     json_stream_start(Config, Stream_Started),
