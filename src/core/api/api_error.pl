@@ -867,6 +867,24 @@ api_error_jsonld_(triples,error(schema_check_failure([Witness|_]), _), JSON) :-
              'api:error' : _{'@type' : 'api:SchemaValidationError',
                              'api:witness' : Witness},
              'api:message' : Msg}.
+api_error_jsonld_(frame,error(class_not_found(Class),_), JSON) :-
+    format(string(Msg), "Type not found in the schema: ~q", [Class]),
+    JSON = _{'@type' : 'api:FrameErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:TypeNotFound',
+                              'api:type' : Class},
+             'api:message' : Msg
+            }.
+api_error_jsonld_(frame,error(bad_parameter_value(Param, Known_Values, Value),_), JSON) :-
+    format(string(Msg), "Expected parameter '~s' to have one of the values ~q but found: ~q", [Param, Known_Values, Value]),
+    JSON = _{'@type' : 'api:FrameErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{ '@type' : 'api:BadParameterValue',
+                              'api:parameter' : Param,
+                              'api:expected_value' : Known_Values,
+                              'api:value' : Value},
+             'api:message' : Msg
+            }.
 api_error_jsonld_(frame,error(instance_uri_has_unknown_prefix(K),_), JSON) :-
     format(string(Msg), "Instance uri has unknown prefix: ~q", [K]),
     term_string(K, Key),

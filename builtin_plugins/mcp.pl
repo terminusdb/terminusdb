@@ -397,6 +397,10 @@ mcp_error_hint(error(unknown_database(Org, DB), _),
                Hint) :-
     format(string(Hint),
            'Database "~w/~w" does not exist — create it first (admin action `create_database`), then retry. `import` needs the target database to exist already.', [Org, DB]).
+mcp_error_hint(error(class_not_found(Class), _),
+               Hint) :-
+    format(string(Hint),
+           'No class "~w" — schema action `contract` lists the classes that exist', [Class]).
 mcp_error_hint(mcp_error(_, Message, Hint0), Hint) :-
     format(string(Hint), "~s — ~s", [Message, Hint0]).
 mcp_error_hint(mcp_tool_error(_, Hint), Hint).
@@ -900,12 +904,6 @@ schema_action(Auth, System_DB, "frame", Path, Args, Result) :-
                    json_schema:Schema}
     ;   api_class_frame(System_DB, Auth, Path, uri(Class), Frame,
                         _{compress_ids:true, expand_abstract:true}),
-        % an unknown class gets a bare {"@type":"Class"} stub — refuse it
-        (   dict_pairs(Frame, _, [_])
-        ->  format(string(Hint),
-                   'No class "~w" — schema action `contract` lists the classes that exist', [Class]),
-            throw(mcp_tool_error(unknown_class(schema, Class), Hint))
-        ;   true),
         Result = _{'_text':"class frame",
                    resource:Path,
                    class:Class,
@@ -2491,6 +2489,20 @@ test(schema_frame_unknown_class_is_iserror,
     tool_call("schema",
               _{action:"frame", resource:"admin/mcpghost", class:"Ghost"},
               26, Req),
+    dispatch(Auth, System, Req, http, R),
+    get_dict(isError, R.result, true),
+    once(sub_string(R.result.structuredContent.hint, _, _, _, "Ghost")).
+
+test(schema_jsonschema_unknown_class_is_iserror,
+     [setup((setup_temp_store(State),
+             create_db_with_test_schema(admin, mcpghostjson))),
+      cleanup(teardown_temp_store(State))]) :-
+    superuser(Auth),
+    open_descriptor(system_descriptor{}, System),
+    tool_call("schema",
+              _{action:"frame", resource:"admin/mcpghostjson", class:"Ghost",
+                format:"jsonschema"},
+              27, Req),
     dispatch(Auth, System, Req, http, R),
     get_dict(isError, R.result, true),
     once(sub_string(R.result.structuredContent.hint, _, _, _, "Ghost")).

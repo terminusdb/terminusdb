@@ -951,7 +951,7 @@ frame_handler(get, Path, Request, System_DB, Auth) :-
                     expand_abstract: Expand_Abstract
                 },
                 api_class_frame(System_DB, Auth, Path, Class, Frame, Options)
-            ;   throw(error(bad_parameter_value(format, Format), _))
+            ;   throw(error(bad_parameter_value(format, [frame,jsonschema], Format), _))
             ),
             write_cors_headers(Request),
             reply_json(Frame, [width(0)])

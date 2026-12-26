@@ -174,4 +174,30 @@ describe('error-answers', function () {
       expect(texts[0]).to.equal(texts[1])
     })
   })
+
+  describe('class frames', function () {
+    for (const format of ['frame', 'jsonschema']) {
+      it(`refuses an unknown class as ${format}`, async function () {
+        const body = await refused(agent.get(`/api/schema/${path}?type=NoSuchClass&format=${format}`), 404, 'api:TypeNotFound')
+        expect(body['api:message']).to.include('NoSuchClass')
+      })
+
+      it(`refuses an unknown prefix as ${format}`, async function () {
+        await refused(agent.get(`/api/schema/${path}?type=zz:Person&format=${format}`), 400, 'api:ClassUriHasUnknownPrefix')
+      })
+    }
+
+    it('refuses an unknown format', async function () {
+      const body = await refused(agent.get(`/api/schema/${path}?type=Person&format=bogus`), 400, 'api:BadParameterValue')
+      expect(body['api:error']['api:parameter']).to.equal('format')
+      expect(body['api:error']['api:expected_value']).to.deep.equal(['frame', 'jsonschema'])
+    })
+
+    it('tells a user without rights nothing about the class', async function () {
+      for (const type of ['Person', 'NoSuchClass']) {
+        const r = await stranger.get(`/api/schema/${path}?type=${type}`)
+        expect(r.status).to.equal(403)
+      }
+    })
+  })
 })
