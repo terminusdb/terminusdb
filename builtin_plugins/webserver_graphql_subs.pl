@@ -779,6 +779,11 @@ graphql_error_map(error(authentication_incorrect(_), _), 401, "Authentication re
 graphql_error_map(error(access_not_authorised(_, _Action, _), _), 403, "Access denied", "FORBIDDEN") :- !.
 graphql_error_map(error(not_a_branch_descriptor(_), _), 400, "Not a branch descriptor", "BAD_REQUEST") :- !.
 graphql_error_map(error(invalid_absolute_path(_), _), 404, "Path not found", "NOT_FOUND") :- !.
+graphql_error_map(error(unresolvable_absolute_descriptor(Descriptor), _), 404, Msg, "NOT_FOUND") :- !,
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "Path not found: ~q", [Path]).
+graphql_error_map(error(unknown_database(Organization, Database), _), 404, Msg, "NOT_FOUND") :- !,
+    format(string(Msg), "Unknown database: ~s/~s", [Organization, Database]).
 graphql_error_map(error(immutable_graph_update(Descriptor), _), 400, Msg, "BAD_REQUEST") :- !,
     resolve_absolute_string_descriptor(Path, Descriptor),
     format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.", [Path]).

@@ -2438,6 +2438,7 @@ error_type(API, Type) :-
 error_type_(add_organization, 'api:AddOrganizationErrorResponse').
 error_type_(bundle, 'api:BundleErrorResponse').
 error_type_(check_db, 'api:DbExistsErrorResponse').
+error_type_(changes, 'api:ChangesErrorResponse').
 error_type_(clone, 'api:CloneErrorResponse').
 error_type_(create_db, 'api:DbCreateErrorResponse').
 error_type_(csv, 'api:CsvErrorResponse').

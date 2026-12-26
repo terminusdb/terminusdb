@@ -90,7 +90,9 @@ api_migrate_resource_to_(System, Auth, Path, Target, Commit_Info0, Result, Optio
     branch_head_commit(Our_Repo_Transaction, Our_Descriptor.branch_name, Our_Commit_Uri),
     commit_id_uri(Our_Repo_Transaction, Our_Commit_Id, Our_Commit_Uri),
 
-    branch_head_commit(Their_Repo_Transaction, Their_Descriptor.branch_name, Their_Commit_Uri),
+    do_or_die(
+        branch_head_commit(Their_Repo_Transaction, Their_Descriptor.branch_name, Their_Commit_Uri),
+        error(unresolvable_absolute_descriptor(Their_Descriptor), _)),
     commit_id_uri(Their_Repo_Transaction, Their_Commit_Id, Their_Commit_Uri),
 
     most_recent_common_ancestor(Our_Repo_Transaction, Their_Repo_Transaction, Our_Commit_Id, Their_Commit_Id, Common_Option, Our_Commits, Their_Commits),

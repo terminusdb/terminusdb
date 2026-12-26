@@ -3671,6 +3671,11 @@ handle_graphql_error(error(unresolvable_absolute_descriptor(Desc), _), Request) 
     cors_reply_json(Request,
                     json{'errors': [json{message: Msg}]},
                     [status(403)]).
+handle_graphql_error(error(unknown_database(Organization, Database), _), Request) :-
+    format(string(Msg), "Unknown database: ~s/~s", [Organization, Database]),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg}]},
+                    [status(404)]).
 handle_graphql_error(error(immutable_graph_update(Desc), _), Request) :-
     resolve_absolute_string_descriptor(Path, Desc),
     format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.",

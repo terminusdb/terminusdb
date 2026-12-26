@@ -413,4 +413,44 @@ describe('error-answers', function () {
       expect(r.status).to.equal(403)
     })
   })
+
+  describe('unknown databases', function () {
+    it('changes answers 404', async function () {
+      const r = await agent.get(`/api/changes/${path}`)
+      expect(r.status).to.equal(200)
+      const body = await refused(agent.get('/api/changes/admin/no_such_database'), 404, 'api:UnknownDatabase')
+      expect(body['@type']).to.equal('api:ChangesErrorResponse')
+    })
+
+    it('GraphQL answers 404', async function () {
+      for (const [resource, name] of [['admin/no_such_database', 'no_such_database'], [`${path}/local/branch/none`, 'none']]) {
+        const { body } = await answer(agent.post(`/api/graphql/${resource}`).send({ query: '{ __typename }' }), 404)
+        expect(body.errors[0].message).to.include(name)
+        expect(body.errors[0].extensions.code).to.equal('NOT_FOUND')
+      }
+    })
+
+    it('GraphQL tells a user without rights nothing about a branch', async function () {
+      for (const branch of ['main', 'none']) {
+        const r = await stranger.post(`/api/graphql/${path}/local/branch/${branch}`).send({ query: '{ __typename }' })
+        expect(r.status).to.equal(403)
+      }
+    })
+  })
+
+  describe('migration targets', function () {
+    it('the same data product as the target changes nothing', async function () {
+      const { body } = await answer(agent.post(`/api/migration/${path}`).send({ ...commitInfo, target: path }), 200)
+      expect(body).to.include({ 'api:status': 'api:success', schema_operations: 0, instance_operations: 0 })
+    })
+
+    it('refuses a branch that does not exist', async function () {
+      const target = `${path}/local/branch/none`
+      for (const dryRun of [true, false]) {
+        const body = await refused(agent.post(`/api/migration/${path}`).send({ ...commitInfo, target, dry_run: dryRun }),
+          400, 'api:UnresolvableAbsoluteDescriptor')
+        expect(body['api:message']).to.include(target)
+      }
+    })
+  })
 })
