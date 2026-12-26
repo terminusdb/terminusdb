@@ -1962,6 +1962,15 @@ api_error_jsonld_(diff, error(diff_of_number(Param), _), JSON) :-
             }.
 api_error_jsonld_(diff, Error, JSON) :-
     api_document_error_jsonld(diff, Error, JSON).
+api_error_jsonld_(history, error(not_a_branch_descriptor(Descriptor), _), JSON) :-
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "The path ~s is not a branch descriptor", [Path]),
+    JSON = _{'@type' : 'api:HistoryErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:NotABranchDescriptorError",
+                              'api:absolute_descriptor' : Path}
+            }.
 api_error_jsonld_(history, error(fast_history_not_available, _), JSON) :-
     JSON = _{'@type' : 'api:HistoryErrorResponse',
              'api:status' : "api:failure",

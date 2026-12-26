@@ -375,4 +375,17 @@ describe('error-answers', function () {
       expect(body.errors[0].message).to.include(commit)
     })
   })
+
+  describe('history', function () {
+    for (const mode of ['', '&stream=true']) {
+      it(`refuses a path that is not a branch${mode}`, async function () {
+        for (const resource of ['_system', commit, `${path}/_meta`]) {
+          const request = agent.get(`/api/history/${resource}?id=Person/ann`)
+          if (mode) request.set('Accept', 'application/x-ndjson')
+          const body = await refused(request, 400, 'api:NotABranchDescriptorError')
+          expect(body['api:message']).to.include(resource)
+        }
+      })
+    }
+  })
 })

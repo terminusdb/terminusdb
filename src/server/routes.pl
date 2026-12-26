@@ -893,7 +893,9 @@ history_handler(get, Path, Request, System_DB, Auth) :-
                        complete(Complete),
                        diff(Diff)],
             (   Streaming = true
-            ->  write_cors_headers(Request),
+            ->  % An error needs its own status, so it has to come before the headers.
+                history_descriptor(System_DB, Auth, Path, Descriptor),
+                write_cors_headers(Request),
                 format('Status: 200~n'),
                 format('Content-Type: application/x-ndjson; charset=UTF-8~n'),
                 format('Cache-Control: no-cache~n'),
@@ -901,7 +903,7 @@ history_handler(get, Path, Request, System_DB, Auth) :-
                 format('Connection: close~n'),
                 format("Transfer-Encoding: chunked~n~n"),
                 flush_output,
-                api_document_history_streaming(System_DB, Auth, Path, Id, Options)
+                api_document_history_streaming(Descriptor, Id, Options)
             ;   api_document_history(System_DB, Auth, Path, Id, Result, Options),
                 write_cors_headers(Request),
                 reply_json(Result, [width(0)])
