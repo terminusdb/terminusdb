@@ -2576,7 +2576,8 @@ resolve_prefix_path(Path, DB_Path, Prefix_Name) :-
     atom_string(Path, Path_String),
     split_string(Path_String, "/", "", Parts),
     length(Parts, Len),
-    Len >= 3,
+    do_or_die(Len >= 3,
+              error(invalid_absolute_path(Path), _)),
     % Last part is prefix name (URL-encoded)
     append(DB_Parts, [Prefix_Name_Encoded], Parts),
     atomics_to_string(DB_Parts, "/", DB_Path),

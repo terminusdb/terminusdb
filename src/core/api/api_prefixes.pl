@@ -103,10 +103,18 @@ get_prefix(Path, System_DB, Auth, Prefix_Name, Prefix_URI) :-
 
     check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/instance_read_access', Auth),
 
-    database_prefixes(Descriptor, Prefixes),
+    do_or_die(
+        database_prefixes(Descriptor, Prefixes),
+        error(unresolvable_prefix_path(Path, Prefix_Name), _)),
     do_or_die(
         get_dict(Prefix_Name, Prefixes, Prefix_URI),
         error(prefix_not_found(Prefix_Name), _)).
+
+% A slash in the name of a prefix moves a part of the name into the path.
+prefix_context(Descriptor, Path, Prefix_Name, Commit_Info, Context) :-
+    do_or_die(
+        create_context(Descriptor, Commit_Info, Context),
+        error(unresolvable_prefix_path(Path, Prefix_Name), _)).
 
 % Generate deterministic prefix pair ID using hash of name and URI
 generate_prefix_id(Prefix_Name, Prefix_URI, Prefix_Id) :-
@@ -214,7 +222,7 @@ add_prefix(Path, System_DB, Auth, Commit_Info, Prefix_Name, Prefix_URI, Result, 
     (   atom(Prefix_Name) -> atom_string(Prefix_Name, Name_Str) ; Name_Str = Prefix_Name ),
     (   atom(Prefix_URI) -> atom_string(Prefix_URI, URI_Str) ; URI_Str = Prefix_URI ),
 
-    create_context(Descriptor, Commit_Info, Context),
+    prefix_context(Descriptor, Path, Prefix_Name, Commit_Info, Context),
     with_transaction(
         Context,
         (   % All checks inside transaction for atomicity
@@ -262,7 +270,7 @@ update_prefix(Path, System_DB, Auth, Commit_Info, Prefix_Name, Prefix_URI, Resul
         valid_iri(Prefix_URI),
         error(invalid_iri(Prefix_URI), _)),
 
-    create_context(Descriptor, Commit_Info, Context),
+    prefix_context(Descriptor, Path, Prefix_Name, Commit_Info, Context),
     with_transaction(
         Context,
         (   % All checks inside transaction for atomicity
@@ -300,7 +308,7 @@ upsert_prefix(Path, System_DB, Auth, Commit_Info, Prefix_Name, Prefix_URI, Resul
         valid_iri(Prefix_URI),
         error(invalid_iri(Prefix_URI), _)),
 
-    create_context(Descriptor, Commit_Info, Context),
+    prefix_context(Descriptor, Path, Prefix_Name, Commit_Info, Context),
     with_transaction(
         Context,
         (   % All checks inside transaction for atomicity
@@ -333,7 +341,7 @@ delete_prefix(Path, System_DB, Auth, Commit_Info, Prefix_Name, Result_Prefixes) 
         valid_prefix_name(Prefix_Name),
         error(reserved_prefix(Prefix_Name), _)),
 
-    create_context(Descriptor, Commit_Info, Context),
+    prefix_context(Descriptor, Path, Prefix_Name, Commit_Info, Context),
     with_transaction(
         Context,
         (   % All checks inside transaction for atomicity

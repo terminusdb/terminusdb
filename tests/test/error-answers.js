@@ -388,4 +388,29 @@ describe('error-answers', function () {
       })
     }
   })
+
+  describe('prefixes', function () {
+    const calls = {
+      get: (p) => agent.get(p),
+      post: (p) => agent.post(p).send({ uri: 'http://x/' }),
+      put: (p) => agent.put(p).send({ uri: 'http://x/' }),
+      delete: (p) => agent.delete(p),
+    }
+
+    for (const [method, call] of Object.entries(calls)) {
+      it(`${method} refuses a name with an encoded slash`, async function () {
+        const body = await refused(call(`/api/prefix/${path}/a%2Fb`), 400, 'api:UnresolvableAbsoluteDescriptor')
+        expect(body['api:message']).to.include('slash')
+      })
+
+      it(`${method} refuses a path without a data product`, async function () {
+        await refused(call('/api/prefix/_system/xsd'), 400, 'api:BadDescriptorPath')
+      })
+    }
+
+    it('tells a user without rights nothing about the path', async function () {
+      const r = await stranger.get(`/api/prefix/${path}/a%2Fb`)
+      expect(r.status).to.equal(403)
+    })
+  })
 })

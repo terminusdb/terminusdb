@@ -730,6 +730,14 @@ api_error_jsonld_(prefix, error(schema_not_initialized, _), JSON) :-
              'api:error' : _{'@type' : 'api:SchemaNotInitialized'},
              'api:message' : "Schema not initialized. Cannot manage prefixes without an initialized schema."}.
 
+api_error_jsonld_(prefix, error(unresolvable_prefix_path(Path, Prefix_Name), _), JSON) :-
+    format(string(Msg), "There is no data product at ~q to hold the prefix ~q. The name of a prefix can not contain a slash.", [Path, Prefix_Name]),
+    JSON = _{'@type' : 'api:PrefixErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:UnresolvableAbsoluteDescriptor',
+                             'api:absolute_descriptor' : Path},
+             'api:message' : Msg}.
+
 %% DB Exists
 api_error_jsonld_(check_db, error(bad_parameter_value(Param, Expected_Value, Value), _), JSON) :-
     format(string(Msg), "Expected parameter '~s' to have '~q' but found: ~q", [Param, Expected_Value, Value]),
