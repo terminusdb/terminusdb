@@ -200,4 +200,26 @@ describe('error-answers', function () {
       }
     })
   })
+
+  describe('documents', function () {
+    it('gives one 404 for a deleted id and for an id that never existed', async function () {
+      for (const id of [deleted, 'Person/never']) {
+        const body = await refused(agent.get(`/api/document/${path}?id=${id}`), 404, 'api:DocumentNotFound')
+        expect(body['api:error']['api:document_id']).to.equal(id)
+      }
+    })
+
+    it('names every missing id of ids', async function () {
+      const ids = (list) => encodeURIComponent(JSON.stringify(list))
+      for (const extra of ['', '&as_list=true', '&graph_type=schema']) {
+        const body = await refused(
+          agent.get(`/api/document/${path}?ids=${ids(['Person/ann', 'Person/x', deleted])}${extra}`),
+          404, 'api:DocumentNotFound')
+        expect(body['api:error']['api:document_ids']).to.include.members(['Person/x', deleted])
+        expect(body['api:message']).to.include('Person/x').and.to.include(deleted)
+      }
+      const { body } = await answer(agent.get(`/api/document/${path}?as_list=true&ids=${ids(['Person/ann', 'Person/bob'])}`), 200)
+      expect(body.map((d) => d['@id'])).to.deep.equal(['Person/ann', 'Person/bob'])
+    })
+  })
 })

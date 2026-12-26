@@ -5097,7 +5097,7 @@ schema_document_exists(Transaction, Id) :-
     ground(Schema_Layer),
     database_prefixes(Transaction, Prefixes),
     prefix_expand_schema(Id, Prefixes, Id_Ex),
-    subject_id(Schema_Layer, Id_Ex, _).
+    subject_has_type(Schema_RWO, Id_Ex).
 
 document_exists(Transaction, Id) :-
     [Instance_RWO] = (Transaction.instance_objects),
@@ -5105,7 +5105,12 @@ document_exists(Transaction, Id) :-
     ground(Instance_Layer),
     database_prefixes(Transaction, Prefixes),
     prefix_expand(Id, Prefixes, Id_Ex),
-    subject_id(Instance_Layer, Id_Ex, _).
+    subject_has_type(Instance_RWO, Id_Ex).
+
+% The dictionary of a layer keeps the name of a deleted document, its triples are gone.
+subject_has_type(RWO, Id) :-
+    xrdf([RWO], Id, rdf:type, _),
+    !.
 
 :- begin_tests(json_stream, [concurrent(true)]).
 :- use_module(core(util)).

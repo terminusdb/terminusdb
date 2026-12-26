@@ -508,6 +508,15 @@ api_global_error_jsonld(error(branch_does_not_exist(Descriptor), _), Type, JSON)
              'api:error' : _{ '@type' : "api:UnresolvableAbsoluteDescriptor",
                               'api:absolute_descriptor' : Path}
             }.
+api_global_error_jsonld(error(documents_not_found(Ids), _), Type, JSON) :-
+    error_type(Type, Type_Displayed),
+    format(string(Msg), "Documents not found: ~q", [Ids]),
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : "api:not_found",
+             'api:error' : _{ '@type' : 'api:DocumentNotFound',
+                              'api:document_ids' : Ids },
+             'api:message' : Msg
+            }.
 api_global_error_jsonld(error(not_a_valid_commit_or_branch(Ref),_), Type, JSON) :-
     error_type(Type, Type_Displayed),
     format(string(Msg), "The specified commit or branch ~q is not valid.", [Ref]),
