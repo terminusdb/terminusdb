@@ -157,4 +157,21 @@ describe('error-answers', function () {
       expect(r.body.map((o) => o.name).filter((n) => n.startsWith(name))).to.deep.equal([])
     })
   })
+
+  describe('users of an organization', function () {
+    it('refuses a user name with an encoded slash', async function () {
+      for (const user of [`User%2F${stranger.user}`, 'User%2Fnobody', `User%2F${stranger.user}/databases`]) {
+        await refused(agent.get(`/api/organizations/admin/users/${user}`), 400, 'api:InvalidResourcePath')
+      }
+    })
+
+    it('gives a user without rights one answer for a user that exists and one that does not', async function () {
+      const texts = []
+      for (const user of ['admin', 'nobody']) {
+        const body = await refused(stranger.get(`/api/organizations/admin/users/User%2F${user}`), 400, 'api:InvalidResourcePath')
+        texts.push(JSON.stringify([body['api:error'], body['api:message']]).replaceAll(user, ''))
+      }
+      expect(texts[0]).to.equal(texts[1])
+    })
+  })
 })

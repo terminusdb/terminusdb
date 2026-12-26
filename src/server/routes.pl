@@ -3361,6 +3361,7 @@ organizations_users_handler(get, Org, Path, Request, System_DB, Auth) :-
             ;   Path_List = [User,databases]
             ->  api_get_organizations_users_databases(System_DB, Auth, Org, User, Databases),
                 cors_reply_json(Request,Databases)
+            ;   throw(error(invalid_path(Path), _))
             )
         )
     ).
