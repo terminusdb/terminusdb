@@ -7,6 +7,7 @@
               excluded_organization/1,
               excluded_database/1,
               error_on_excluded_organization/1,
+              error_on_uncreatable_organization/1,
               error_on_excluded_database/1
           ]).
 
@@ -86,6 +87,13 @@ excluded_organization(Organization) :-
 
 error_on_excluded_organization(Organization) :-
     die_if(excluded_organization(Organization),
+           error(invalid_organization_name(Organization),_)).
+
+% A slash separates the parts of a path, so no path could name the organization.
+% Only creation refuses it: what is stored already must stay removable.
+error_on_uncreatable_organization(Organization) :-
+    error_on_excluded_organization(Organization),
+    die_if(sub_string(Organization, _, _, _, "/"),
            error(invalid_organization_name(Organization),_)).
 
 excluded_database(DB) :-

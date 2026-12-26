@@ -144,4 +144,17 @@ describe('error-answers', function () {
       expect(r.body['api:remote_names']).to.deep.equal([])
     })
   })
+
+  describe('organizations', function () {
+    it('refuses a name with a slash', async function () {
+      const name = util.randomString()
+      for (const slash of ['/b', '%2Fb', '/']) {
+        await refused(agent.post(`/api/organizations/${name}${slash}`), 400, 'api:InvalidOrganizationName')
+      }
+      await refused(agent.post('/api/organization').send({ organization_name: `${name}/b`, user_name: 'admin' }),
+        400, 'api:InvalidOrganizationName')
+      const r = await agent.get('/api/organizations')
+      expect(r.body.map((o) => o.name).filter((n) => n.startsWith(name))).to.deep.equal([])
+    })
+  })
 })

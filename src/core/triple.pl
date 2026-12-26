@@ -24,6 +24,7 @@
               excluded_organization/1,
               excluded_database/1,
               error_on_excluded_organization/1,
+              error_on_uncreatable_organization/1,
               error_on_excluded_database/1,
 
               % literals.pl

@@ -32,7 +32,7 @@
 :- use_module(core(query)).
 :- use_module(core(document)).
 :- use_module(core(transaction)).
-:- use_module(core(triple), [uri_eq/3]).
+:- use_module(core(triple), [uri_eq/3, error_on_uncreatable_organization/1]).
 :- use_module(library(plunit)).
 :- use_module(library(crypto)).
 :- use_module(library(lists)).
@@ -312,6 +312,7 @@ api_add_organization(_, Auth, Organization, Id) :-
         _{ name: (*) },
         New_Organization
     ),
+    error_on_uncreatable_organization(New_Organization.name),
     put_dict('@type', New_Organization, 'Organization', Typed_Organization),
 
     create_context(system_descriptor{}, commit_info{author: "admin", message: "API: Add Organization"},
