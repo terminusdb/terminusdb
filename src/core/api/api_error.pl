@@ -1147,6 +1147,22 @@ api_error_jsonld_(fetch,error(fetch_requires_repository(Descriptor), _), JSON) :
              'api:error' : _{ '@type' : "api:UnknownRemoteRepository",
                               'api:absolute_descriptor' : Path}
             }.
+api_error_jsonld_(rebase,error(target_branch_not_found(Path),_), JSON) :-
+    format(string(Msg), "The following target descriptor could not be resolved to a branch: ~q", [Path]),
+    JSON = _{'@type' : 'api:RebaseErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:UnresolvableTargetAbsoluteDescriptor',
+                              'api:absolute_descriptor' : Path},
+             'api:message' : Msg
+            }.
+api_error_jsonld_(rebase,error(source_branch_not_found(Path),_), JSON) :-
+    format(string(Msg), "The following source descriptor could not be resolved to a branch: ~q", [Path]),
+    JSON = _{'@type' : 'api:RebaseErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:UnresolvableSourceAbsoluteDescriptor',
+                              'api:absolute_descriptor' : Path},
+             'api:message' : Msg
+            }.
 api_error_jsonld_(rebase,error(invalid_target_absolute_path(Path),_), JSON) :-
     format(string(Msg), "The following rebase target absolute resource descriptor string is invalid: ~q", [Path]),
     JSON = _{'@type' : 'api:RebaseErrorResponse',

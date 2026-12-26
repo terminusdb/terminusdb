@@ -233,4 +233,16 @@ describe('error-answers', function () {
       expect(body['api:error']['api:property']).to.equal('no_such_property')
     })
   })
+
+  describe('rebase', function () {
+    it('answers 404 for a branch that does not exist', async function () {
+      const none = `${path}/local/branch/none`
+      let body = await refused(agent.post(`/api/rebase/${path}`).send({ author: 'a', rebase_from: none }),
+        404, 'api:UnresolvableSourceAbsoluteDescriptor')
+      expect(body['api:message']).to.include(none)
+      body = await refused(agent.post(`/api/rebase/${none}`).send({ author: 'a', rebase_from: path }),
+        404, 'api:UnresolvableTargetAbsoluteDescriptor')
+      expect(body['api:message']).to.include(none)
+    })
+  })
 })
