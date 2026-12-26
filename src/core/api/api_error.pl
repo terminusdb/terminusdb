@@ -1662,7 +1662,7 @@ api_error_jsonld_(remote,error(remote_exists(Name),_), JSON) :-
                               'api:remote_name' : Name}
             }.
 api_error_jsonld_(remote,error(invalid_remote_name(Name),_), JSON) :-
-    format(string(Msg), "The remote '~q' cannot be named 'instance' or 'schema'", [Name]),
+    format(string(Msg), "The name ~q is not valid for a remote: it cannot be empty, 'instance' or 'schema'", [Name]),
     JSON = _{'@type' : 'api:RemoteErrorResponse',
              'api:status' : "api:failure",
              'api:message' : Msg,

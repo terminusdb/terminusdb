@@ -124,4 +124,24 @@ describe('error-answers', function () {
       }
     })
   })
+
+  describe('remotes', function () {
+    for (const method of ['post', 'put']) {
+      it(`${method} refuses an empty name`, async function () {
+        await refused(agent[method](`/api/remote/${path}`).send({ remote_name: '', remote_location: 'http://x/y' }),
+          400, 'api:RemoteNameInvalid')
+      })
+
+      it(`${method} refuses an empty location`, async function () {
+        const body = await refused(agent[method](`/api/remote/${path}`).send({ remote_name: 'origin', remote_location: '' }),
+          400, 'api:BadParameterType')
+        expect(body['api:error']['api:parameter']).to.equal('remote_location')
+      })
+    }
+
+    it('stored nothing', async function () {
+      const r = await agent.get(`/api/remote/${path}`)
+      expect(r.body['api:remote_names']).to.deep.equal([])
+    })
+  })
 })
