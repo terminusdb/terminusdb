@@ -324,4 +324,14 @@ describe('error-answers', function () {
         400, 'api:UnresolvableAbsoluteDescriptor')
     })
   })
+
+  describe('capabilities', function () {
+    it('names the operations it knows', async function () {
+      const body = await refused(
+        agent.post('/api/capabilities').send({ operation: 'other', scope: 'Organization/admin', user: 'User/admin', roles: [] }),
+        400, 'api:BadParameterValue')
+      expect(body['api:error']['api:parameter']).to.equal('operation')
+      expect(body['api:message']).to.include('grant').and.to.include('revoke')
+    })
+  })
 })

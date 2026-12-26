@@ -1839,6 +1839,16 @@ api_error_jsonld_(user,error(can_not_insert_existing_object_with_id(Id),_), JSON
              'api:error' : _{ '@type' : "api:NoUniqueIdForUser",
                               'api:user_id' : Id}
             }.
+api_error_jsonld_(capability,error(unknown_capabilities_operation(Operation),_), JSON) :-
+    format(string(Msg), "Unknown operation ~q. The operation is \"grant\" or \"revoke\".", [Operation]),
+    JSON = _{'@type' : 'api:CapabilityErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:BadParameterValue",
+                              'api:parameter' : operation,
+                              'api:expected_value' : ["grant", "revoke"],
+                              'api:value' : Operation }
+            }.
 api_error_jsonld_(capability,error(no_role_to_revoke,_), JSON) :-
     format(string(Msg), "You must specify a role to revoke", []),
     JSON = _{'@type' : 'api:CapabilityErrorResponse',
