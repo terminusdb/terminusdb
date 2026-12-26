@@ -334,4 +334,45 @@ describe('error-answers', function () {
       expect(body['api:message']).to.include('grant').and.to.include('revoke')
     })
   })
+
+  describe('writes at a commit', function () {
+    const writes = {
+      WOQL: () => agent.post(`/api/woql/${commit}`).send({
+        commit_info: commitInfo,
+        query: { '@type': 'DeleteDocument', identifier: { '@type': 'NodeValue', node: 'Person/ann' } },
+      }),
+      triples: () => agent.post(`/api/triples/${commit}/instance`).send({
+        commit_info: commitInfo,
+        turtle: '<terminusdb:///data/Person/ann> <terminusdb:///schema#name> "ann" .\n<terminusdb:///data/Person/zed> a <terminusdb:///schema#Person>; <terminusdb:///schema#name> "zed" .',
+      }),
+      'a prefix': () => agent.post(`/api/prefix/${commit}/foo`).send({ uri: 'http://x/' }),
+      'a migration': () => agent.post(`/api/migration/${commit}`).send({ ...commitInfo, operations: [] }),
+      'a document': () => agent.post(`/api/document/${commit}?${commitQuery}`).send({ name: 'x' }),
+    }
+
+    for (const [name, write] of Object.entries(writes)) {
+      it(`refuses ${name}`, async function () {
+        const body = await refused(write(), 400, 'api:DocumentAccessImpossible')
+        expect(body['api:message']).to.include(commit)
+      })
+    }
+
+    it('refuses a migration of the commit graph', async function () {
+      await refused(agent.post(`/api/migration/${path}/local/_commits`).send({ ...commitInfo, operations: [] }),
+        400, 'api:DocumentAccessImpossible')
+    })
+
+    it('tells a user without rights nothing about the commit', async function () {
+      for (const resource of [commit, `${path}/local/commit/none`]) {
+        const r = await stranger.put(`/api/triples/${resource}/instance`).send({ commit_info: commitInfo, turtle })
+        expect(r.status).to.equal(403)
+      }
+    })
+
+    it('refuses a GraphQL mutation', async function () {
+      const { body } = await answer(
+        agent.post(`/api/graphql/${commit}`).send({ query: 'mutation { _deleteDocuments(ids: ["Person/ann"]) }' }), 400)
+      expect(body.errors[0].message).to.include(commit)
+    })
+  })
 })

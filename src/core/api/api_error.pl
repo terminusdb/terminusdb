@@ -525,6 +525,8 @@ api_global_error_jsonld(error(no_remote_authorization, _), Type, JSON) :-
              'api:error' : _{ '@type' : 'api:AuthorizationError'},
              'api:message' : Msg
             }.
+api_global_error_jsonld(error(immutable_graph_update(Descriptor), _), Type, JSON) :-
+    write_at_commit_error_jsonld(Descriptor, Type, JSON).
 api_global_error_jsonld(error(not_a_valid_commit_or_branch(Ref),_), Type, JSON) :-
     error_type(Type, Type_Displayed),
     format(string(Msg), "The specified commit or branch ~q is not valid.", [Ref]),
@@ -667,6 +669,19 @@ api_global_error_jsonld(error(unexpected_descriptor_type(Descriptor, Desc_Type),
              'api:error' : _{ '@type' : 'api:UnexpectedResourceType',
                               'api:resource_type' : Desc_Type,
                               'api:resource_path' : Path },
+             'api:message' : Msg
+            }.
+
+write_at_commit_error_jsonld(Descriptor, Type, JSON) :-
+    commit_descriptor{} :< Descriptor,
+    error_type(Type, Type_Displayed),
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.", [Path]),
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : "api:failure",
+             'api:error' : _{ '@type' : 'api:DocumentAccessImpossible',
+                              'api:resource_path' : Path,
+                              'api:access_type' : write },
              'api:message' : Msg
             }.
 
@@ -1997,6 +2012,19 @@ api_error_jsonld_(migration, error(bad_cast_in_schema_migration(Class,Property,O
                               'api:property' : Property,
                               'api:new_type' : New_Type,
                               'api:old_type' : Old_Type }
+            }.
+api_error_jsonld_(migration, error(document_access_impossible(Descriptor, _, _), _), JSON) :-
+    write_at_commit_error_jsonld(Descriptor, migration, JSON).
+api_error_jsonld_(migration, error(document_access_impossible(Descriptor, Graph_Type, Read_Write), _), JSON) :-
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "action '~q' on graph type ~q is impossible on resource ~q", [Read_Write, Graph_Type, Path]),
+    JSON = _{'@type' : 'api:MigrationErrorResponse',
+             'api:status' : "api:failure",
+             'api:error' : _{ '@type' : 'api:DocumentAccessImpossible',
+                              'api:resource_path' : Path,
+                              'api:graph_type' : Graph_Type,
+                              'api:access_type' : Read_Write},
+             'api:message' : Msg
             }.
 api_error_jsonld_(migration, error(no_common_history, _), JSON) :-
     format(string(Msg), "Unable to find a common history between these two resources", []),

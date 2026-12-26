@@ -3668,6 +3668,13 @@ handle_graphql_error(error(unresolvable_absolute_descriptor(Desc), _), Request) 
     cors_reply_json(Request,
                     json{'errors': [json{message: Msg}]},
                     [status(403)]).
+handle_graphql_error(error(immutable_graph_update(Desc), _), Request) :-
+    resolve_absolute_string_descriptor(Path, Desc),
+    format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.",
+           [Path]),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg}]},
+                    [status(400)]).
 handle_graphql_error(error(bad_parameter_type(Param, Type, Value), _), Request) :-
     format(string(Msg), "Invalid value for parameter ~q (expected ~q): ~q",
            [Param, Type, Value]),
