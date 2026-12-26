@@ -32,11 +32,11 @@ async function refused (request, status, type) {
 }
 
 describe('error-answers', function () {
+  const deleted = 'Person/eve'
   let agent
   let stranger
   let path
   let commit
-  let deleted
 
   before(async function () {
     agent = new Agent().auth()
@@ -44,9 +44,9 @@ describe('error-answers', function () {
     await db.create(agent)
     await agent.post(`/api/document/${path}?${commitQuery}&graph_type=schema`).send([
       { '@type': 'Class', '@id': 'Person', '@key': { '@type': 'Lexical', '@fields': ['name'] }, name: 'xsd:string' },
+      { '@type': 'Class', '@id': 'Place' },
     ])
     await agent.post(`/api/document/${path}?${commitQuery}`).send([{ name: 'ann' }, { name: 'bob' }, { name: 'eve' }])
-    deleted = 'Person/eve'
     await agent.delete(`/api/document/${path}?${commitQuery}&id=${deleted}`)
     const log = await agent.get(`/api/log/${path}`)
     commit = `${path}/local/commit/${log.body[0].identifier}`
@@ -209,17 +209,64 @@ describe('error-answers', function () {
       }
     })
 
-    it('names every missing id of ids', async function () {
-      const ids = (list) => encodeURIComponent(JSON.stringify(list))
-      for (const extra of ['', '&as_list=true', '&graph_type=schema']) {
-        const body = await refused(
-          agent.get(`/api/document/${path}?ids=${ids(['Person/ann', 'Person/x', deleted])}${extra}`),
-          404, 'api:DocumentNotFound')
-        expect(body['api:error']['api:document_ids']).to.include.members(['Person/x', deleted])
-        expect(body['api:message']).to.include('Person/x').and.to.include(deleted)
+    const forms = ['', '&as_list=true', '&as_list=false', '&minimized=false', '&unfold=false', '&stream=true',
+      '&identifiers=false', '&format=ids', '&format=markdown', '&graph_type=schema']
+    // What each form shows of ann and bob, or of two classes of the schema.
+    const shown = (extra) => extra.includes('schema') ? ['Person', 'Place'] : ['ann', 'bob']
+    const idOf = (extra) => (name) => extra.includes('schema') ? name : `Person/${name}`
+
+    async function list (ids, extra) {
+      const answers = []
+      for (const request of [
+        agent.get(`/api/document/${path}?ids=${encodeURIComponent(JSON.stringify(ids))}${extra}`),
+        agent.post(`/api/document/${path}?x=1${extra}`).set('X-HTTP-Method-Override', 'GET').send({ ids }),
+      ]) {
+        const r = await request.buffer(true).parse(text)
+        answers.push({ status: r.status, body: r.body })
       }
-      const { body } = await answer(agent.get(`/api/document/${path}?as_list=true&ids=${ids(['Person/ann', 'Person/bob'])}`), 200)
-      expect(body.map((d) => d['@id'])).to.deep.equal(['Person/ann', 'Person/bob'])
+      expect(answers[1].status).to.equal(answers[0].status)
+      return answers
+    }
+
+    for (const extra of forms) {
+      const [first, second] = shown(extra).map(idOf(extra))
+      const names = new RegExp(shown(extra).join('|'), 'g')
+
+      it(`answers the documents of ids that exist${extra}`, async function () {
+        const all = await list([first, second], extra)
+        const some = await list([idOf(extra)('x'), first, deleted, second], extra)
+        for (const { status, body } of [...all, ...some]) {
+          expect(status).to.equal(200)
+          expect(body).to.equal(all[0].body)
+          expect(new Set(body.match(names))).to.deep.equal(new Set(shown(extra)))
+          expect(body).not.to.include('Status:')
+        }
+      })
+
+      it(`names the ids when none of them exists${extra}`, async function () {
+        for (const { status, body } of await list([idOf(extra)('x'), deleted], extra)) {
+          expect(status).to.equal(404)
+          const error = JSON.parse(body)
+          expect(error['api:error']['@type']).to.equal('api:DocumentNotFound')
+          expect(error['api:error']['api:document_ids']).to.deep.equal([idOf(extra)('x'), deleted])
+        }
+      })
+    }
+
+    it('answers an empty listing for no ids', async function () {
+      const { body } = await answer(agent.get(`/api/document/${path}?as_list=true&ids=[]`), 200)
+      expect(body).to.deep.equal([])
+    })
+
+    it('counts skip and count over the documents that exist', async function () {
+      const ids = encodeURIComponent(JSON.stringify(['Person/x', 'Person/ann', 'Person/bob']))
+      const { body } = await answer(agent.get(`/api/document/${path}?as_list=true&skip=1&count=1&ids=${ids}`), 200)
+      expect(body.map((d) => d['@id'])).to.deep.equal(['Person/bob'])
+    })
+
+    it('refuses an unknown prefix in ids before the first document', async function () {
+      const ids = encodeURIComponent(JSON.stringify(['Person/ann', 'zz:a']))
+      await refused(agent.get(`/api/document/${path}?ids=${ids}`), 400, 'api:UnknownPrefixError')
     })
   })
 
