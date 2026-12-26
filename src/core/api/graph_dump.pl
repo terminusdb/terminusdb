@@ -1,4 +1,4 @@
-:- module(graph_dump, [graph_dump/5]).
+:- module(graph_dump, [graph_dump/5, known_graph_type/1]).
 :- use_module(core(util)).
 :- use_module(core(query)).
 :- use_module(core(transaction)).
@@ -9,19 +9,30 @@
 :- use_module(library(pcre)).
 :- use_module(library(readutil)).
 
+known_graph_type(Graph) :-
+    memberchk(Graph.type, [instance, schema]).
+
 graph_dump(System_DB, Auth, Path, Format, String) :-
     do_or_die(
         resolve_absolute_string_descriptor_and_graph(Path, Descriptor, Graph),
         error(invalid_graph_descriptor(Path), _)),
 
-    askable_settings_context(
-        Descriptor,
-        _{ system : System_DB,
-           authorization : Auth,
-           filter : type_name_filter{ type: (Graph.type)}},
-        Context),
+    (   catch(askable_settings_context(
+                  Descriptor,
+                  _{ system : System_DB,
+                     authorization : Auth,
+                     filter : type_name_filter{ type: (Graph.type)}},
+                  Context),
+              error(commit_does_not_exist(_), _),
+              fail)
+    ->  true
+    ;   check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/instance_read_access', Auth),
+        throw(error(unknown_graph(Path), _))),
 
-    assert_read_access(Context),
+    (   known_graph_type(Graph)
+    ->  assert_read_access(Context)
+    ;   check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/instance_read_access', Auth),
+        throw(error(unknown_graph_type(Path, Graph.type), _))),
 
     % We can extend formats here..
     (   Format = "turtle"

@@ -836,9 +836,25 @@ api_error_jsonld_(triples,error(invalid_graph_descriptor(Path), _), JSON) :-
              'api:error' : _{'@type' : 'api:BadAbsoluteGraphDescriptor',
                              'api:absolute_graph_descriptor' : Path},
              'api:message' : Msg}.
-api_error_jsonld_(triples,error(unknown_graph(Graph_Descriptor), _), JSON) :-
-    resolve_absolute_string_graph_descriptor(Path, Graph_Descriptor),
-    format(string(Msg), "Invalid graph descriptor (this graph may not exist): ~q", [Graph_Descriptor]),
+api_error_jsonld_(triples,error(unknown_graph_type(Path, Graph_Type), _), JSON) :-
+    format(string(Msg), "Unknown graph type ~q in ~q. The type of a graph is instance or schema.", [Graph_Type, Path]),
+    JSON = _{'@type' : 'api:TriplesErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:BadAbsoluteGraphDescriptor',
+                             'api:absolute_graph_descriptor' : Path},
+             'api:message' : Msg}.
+api_error_jsonld_(triples,error(syntax_error(What), Context), JSON) :-
+    format(string(Reason), "~w", [What]),
+    turtle_error_jsonld(Reason, Context, JSON).
+api_error_jsonld_(triples,error(existence_error(turtle_prefix, Prefix), Context), JSON) :-
+    format(string(Reason), "The prefix ~q is not declared", [Prefix]),
+    turtle_error_jsonld(Reason, Context, JSON).
+api_error_jsonld_(triples,error(unknown_graph(Graph), _), JSON) :-
+    (   is_dict(Graph)
+    ->  resolve_absolute_string_graph_descriptor(Path, Graph)
+    ;   Path = Graph
+    ),
+    format(string(Msg), "Invalid graph descriptor (this graph may not exist): ~q", [Path]),
     JSON = _{'@type' : 'api:TriplesErrorResponse',
              'api:status' : 'api:not_found',
              'api:error' : _{'@type' : 'api:UnresolvableAbsoluteGraphDescriptor',
@@ -2242,6 +2258,24 @@ api_error_jsonld_(concat, error(not_a_base_layer(Layer, Descriptor), _), JSON) :
                               'api:layer' : Layer
                             }
             }.
+
+turtle_error_jsonld(Reason, Context, JSON) :-
+    (   nonvar(Context),
+        Context = stream(_, Line, Column, _),
+        integer(Line)
+    ->  format(string(Msg), "The Turtle does not parse at line ~d, column ~d: ~s", [Line, Column, Reason]),
+        Place = _{ 'api:line' : Line, 'api:column' : Column }
+    ;   format(string(Msg), "The Turtle does not parse: ~s", [Reason]),
+        Place = _{}
+    ),
+    put_dict(Place,
+             _{'@type' : 'api:TurtleSyntaxError',
+               'api:reason' : Reason},
+             Error),
+    JSON = _{'@type' : 'api:TriplesErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : Error,
+             'api:message' : Msg}.
 
 documents_phrase(1, "1 document", "needs") :-
     !.

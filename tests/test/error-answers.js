@@ -1,0 +1,127 @@
+const { expect } = require('chai')
+const { Agent, db, util } = require('../lib')
+
+const commitInfo = { author: 'author', message: 'message' }
+const commitQuery = 'author=author&message=message'
+const turtle = '<http://x/a> <http://x/b> <http://x/c> .'
+
+const kinds = { '400': 'api:failure', '403': 'api:forbidden', '404': 'api:not_found' }
+
+function text (res, done) {
+  let data = ''
+  res.setEncoding('utf8')
+  res.on('data', (chunk) => { data += chunk })
+  res.on('end', () => done(null, data))
+}
+
+// A broken body has to fail here, so the text is parsed as one JSON document.
+async function answer (request, status) {
+  const r = await request.buffer(true).parse(text)
+  const body = JSON.parse(r.body)
+  expect(r.status, r.body).to.equal(status)
+  return { ...r, body }
+}
+
+async function refused (request, status, type) {
+  const { body } = await answer(request, status)
+  expect(body['api:status']).to.equal(kinds[status])
+  expect(body['api:message']).to.be.a('string').that.is.not.empty
+  expect(body['@type']).to.match(/^api:.*ErrorResponse$/)
+  expect(body['api:error']['@type']).to.equal(type)
+  return body
+}
+
+describe('error-answers', function () {
+  let agent
+  let stranger
+  let path
+  let commit
+  let deleted
+
+  before(async function () {
+    agent = new Agent().auth()
+    path = `${agent.orgName}/${agent.dbName}`
+    await db.create(agent)
+    await agent.post(`/api/document/${path}?${commitQuery}&graph_type=schema`).send([
+      { '@type': 'Class', '@id': 'Person', '@key': { '@type': 'Lexical', '@fields': ['name'] }, name: 'xsd:string' },
+    ])
+    await agent.post(`/api/document/${path}?${commitQuery}`).send([{ name: 'ann' }, { name: 'bob' }, { name: 'eve' }])
+    deleted = 'Person/eve'
+    await agent.delete(`/api/document/${path}?${commitQuery}&id=${deleted}`)
+    const log = await agent.get(`/api/log/${path}`)
+    commit = `${path}/local/commit/${log.body[0].identifier}`
+
+    const user = util.randomString()
+    await agent.post('/api/users').send({ name: user, password: user })
+    stranger = new Agent().auth({ user, password: user, skipJwt: true })
+  })
+
+  after(async function () {
+    await agent.delete(`/api/users/${stranger.user}`)
+    await db.delete(agent)
+  })
+
+  describe('triples', function () {
+    for (const method of ['put', 'post']) {
+      it(`${method} needs a message, also when nothing changes`, async function () {
+        const body = await refused(
+          agent[method](`/api/triples/${path}/local/branch/main/instance`).send({ commit_info: { author: 'a' }, turtle: '' }),
+          400, 'api:MissingParameter')
+        expect(body['api:error']['api:parameter']).to.equal('message')
+      })
+
+      it(`${method} refuses a text that is not Turtle, and names the line`, async function () {
+        const body = await refused(
+          agent[method](`/api/triples/${path}/local/branch/main/instance`)
+            .send({ commit_info: commitInfo, turtle: `${turtle}\nthis is not Turtle` }),
+          400, 'api:TurtleSyntaxError')
+        expect(body['api:error']['api:line']).to.equal(2)
+        expect(body['api:message']).to.include('line 2')
+      })
+
+      it(`${method} refuses a text of one character`, async function () {
+        await refused(
+          agent[method](`/api/triples/${path}/local/branch/main/instance`).send({ commit_info: commitInfo, turtle: 'x' }),
+          400, 'api:TurtleSyntaxError')
+      })
+
+      it(`${method} names a prefix that is not declared`, async function () {
+        const body = await refused(
+          agent[method](`/api/triples/${path}/local/branch/main/instance`)
+            .send({ commit_info: commitInfo, turtle: 'zz:a zz:b zz:c .' }),
+          400, 'api:TurtleSyntaxError')
+        expect(body['api:message']).to.include('zz')
+      })
+    }
+
+    const calls = {
+      get: (p) => agent.get(`/api/triples/${p}`),
+      put: (p) => agent.put(`/api/triples/${p}`).send({ commit_info: commitInfo, turtle }),
+      post: (p) => agent.post(`/api/triples/${p}`).send({ commit_info: commitInfo, turtle }),
+    }
+
+    for (const [method, call] of Object.entries(calls)) {
+      it(`${method} of an unknown database`, async function () {
+        const body = await refused(call('admin/no_such_database/local/branch/main/instance'), 404, 'api:UnknownDatabase')
+        expect(body['api:error']['api:database_name']).to.equal('no_such_database')
+      })
+
+      it(`${method} of an unknown graph type`, async function () {
+        const body = await refused(call(`${path}/local/branch/main/inference`), 400, 'api:BadAbsoluteGraphDescriptor')
+        expect(body['api:message']).to.include('inference')
+      })
+
+      it(`${method} of an unknown repository or commit`, async function () {
+        await refused(call(`${path}/no_such_repository`), 404, 'api:UnresolvableAbsoluteGraphDescriptor')
+        await refused(call(`${path}/local/commit/none/instance`), 404, 'api:UnresolvableAbsoluteGraphDescriptor')
+      })
+    }
+
+    it('tells a user without rights nothing about the graph', async function () {
+      for (const graph of ['local/commit/none/instance', 'local/branch/main/inference', 'no_such_repository']) {
+        const r = await stranger.get(`/api/triples/${path}/${graph}`)
+        expect(r.status).to.equal(403)
+      }
+    })
+  })
+})
