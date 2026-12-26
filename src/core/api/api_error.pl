@@ -1918,6 +1918,23 @@ api_error_jsonld_(replace_documents, Error, JSON) :-
     api_document_error_jsonld(replace_documents, Error, JSON).
 api_error_jsonld_(delete_documents, Error, JSON) :-
     api_document_error_jsonld(delete_documents, Error, JSON).
+api_error_jsonld_(diff, error(diff_without_path, _), JSON) :-
+    format(string(Msg), "Missing parameter: path. A data version belongs to a data product, so the address of the request is /api/diff/<organization>/<data product>.", []),
+    JSON = _{'@type' : 'api:DiffErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:MissingParameter",
+                              'api:parameter' : path}
+            }.
+api_error_jsonld_(diff, error(diff_of_number(Param), _), JSON) :-
+    format(string(Msg), "Expected parameter '~s' of type 'object' but found a number", [Param]),
+    JSON = _{'@type' : 'api:DiffErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:BadParameterType",
+                              'api:parameter' : Param,
+                              'api:expected_type' : object}
+            }.
 api_error_jsonld_(diff, Error, JSON) :-
     api_document_error_jsonld(diff, Error, JSON).
 api_error_jsonld_(history, error(fast_history_not_available, _), JSON) :-

@@ -246,6 +246,32 @@ describe('error-answers', function () {
     })
   })
 
+  describe('diff', function () {
+    it('answers 404 for a document that is in neither version', async function () {
+      const document = { before_data_version: 'main', document_id: 'Person/nobody' }
+      for (const other of [{ after_data_version: 'main' }, { after: { name: 'x' } }]) {
+        const body = await refused(agent.post(`/api/diff/${path}`).send({ ...document, ...other }), 404, 'api:DocumentNotFound')
+        expect(body['api:error']['api:document_id']).to.equal('Person/nobody')
+      }
+    })
+
+    it('refuses a number to compare', async function () {
+      for (const number of ['1', '1.5']) {
+        for (const [member, body] of [['before', `{"before":${number},"after":{}}`], ['after', `{"before":{},"after":${number}}`]]) {
+          const r = await refused(agent.post('/api/diff').type('json').send(body), 400, 'api:BadParameterType')
+          expect(r['api:error']['api:parameter']).to.equal(member)
+        }
+      }
+    })
+
+    it('names what is missing beside before_data_version', async function () {
+      await refused(agent.post(`/api/diff/${path}`).send({ before_data_version: 'main' }), 400, 'api:RequiredFieldsChoiceMissing')
+      const body = await refused(agent.post('/api/diff').send({ before_data_version: 'main', after_data_version: 'main' }),
+        400, 'api:MissingParameter')
+      expect(body['api:error']['api:parameter']).to.equal('path')
+    })
+  })
+
   describe('request bodies', function () {
     for (const route of ['fetch', 'pull']) {
       it(`${route} treats a missing Authorization-Remote header as anonymous`, async function () {

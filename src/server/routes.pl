@@ -2977,7 +2977,7 @@ patch_handler(post, Path, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 diff_handler(post, Path, Request, System_DB, Auth) :-
-    get_payload(Document, Request),
+    required_members(Request, _{}, [], Document),
     do_or_die((   _{ before : Before,
                      after : After
                    } :< Document,
@@ -3016,8 +3016,13 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
     api_report_errors(
         diff,
         Request,
-        (   (   Operation = document
-            ->  api_diff(System_DB, Auth, Before, After, Patch, Options)
+        (   die_if((   Operation \= document,
+                       is_dict(Path)),
+                   error(diff_without_path, _)),
+            (   Operation = document
+            ->  assert_diffable(before, Before),
+                assert_diffable(after, After),
+                api_diff(System_DB, Auth, Before, After, Patch, Options)
             ;   Operation = versioned_document
             ->  api_diff_id(System_DB, Auth, Path, Before_Version,
                             After_Version, Doc_ID, Patch, Options)
@@ -3033,6 +3038,11 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
             cors_reply_json(Request, Patch)
         )
     ).
+
+assert_diffable(Name, Value) :-
+    strip_wire_hints(Value, Bare),
+    die_if(number(Bare),
+           error(diff_of_number(Name), _)).
 
 %%%%%%%%%%%%%%%%%%%% Changes handler %%%%%%%%%%%%%%%%%%%%%%%%%
 :- tdb_http_handler(api(changes/Path), cors_handler(Method, changes_handler(Path)),

@@ -1148,10 +1148,9 @@ query_action(Auth, System_DB, "diff", Args, Result) :-
                       keep:_{'@id':true, '_id':true},
                       unfold:true},
     (   get_dict(id, Args, Doc_Id)
-    ->  (   api_patch:api_diff_id(System_DB, Auth, Path, Before, After,
-                                  Doc_Id, Diff, Options)
-        ->  Diffs = [Diff]
-        ;   Diffs = [])
+    ->  api_patch:api_diff_id(System_DB, Auth, Path, Before, After,
+                              Doc_Id, Diff, Options),
+        Diffs = [Diff]
     ;   api_patch:api_diff_all_documents(System_DB, Auth, Path,
                                        Before, After, Diffs, Options)),
     length(Diffs, N),
@@ -4172,6 +4171,27 @@ test(query_history_and_diff,
     \+ get_dict(isError, RD2.result, true),
     get_dict(count, RD2.result.structuredContent, N2),
     N2 >= 1.
+
+test(query_diff_unknown_document_is_iserror,
+     [setup((setup_temp_store(State),
+             create_db_with_test_schema(admin, mcpdiffghost))),
+      cleanup(teardown_temp_store(State))]) :-
+    superuser(Auth),
+    open_descriptor(system_descriptor{}, System),
+    tool_call("write",
+              _{action:"insert", resource:"admin/mcpdiffghost",
+                commit_info:_{author:"a", message:"g1"},
+                documents:_{'@type':"Person", name:"G1", address:"a"}},
+              106, ReqW),
+    dispatch(Auth, System, ReqW, http, RW),
+    atom_concat("branch:", Commit, RW.result.structuredContent.data_version),
+    tool_call("query",
+              _{action:"diff", path:"admin/mcpdiffghost", id:"Person/ghost",
+                before:Commit, after:Commit},
+              107, ReqD),
+    dispatch(Auth, System, ReqD, http, RD),
+    get_dict(isError, RD.result, true),
+    once(sub_string(RD.result.structuredContent.message, _, _, _, "Person/ghost")).
 
 test(query_history_without_id_explains,
      [setup((setup_temp_store(State),
