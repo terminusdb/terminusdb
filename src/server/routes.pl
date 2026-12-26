@@ -3672,22 +3672,21 @@ handle_graphql_error(error(invalid_absolute_path(Path), _), Request) :-
                     [status(403)]).
 handle_graphql_error(error(unresolvable_absolute_descriptor(Desc), _), Request) :-
     resolve_absolute_string_descriptor(Path, Desc),
-    format(string(Msg), "Unable to resolve an invalid absolute path for descriptor ~q",
-           [Path]),
+    format(string(Msg), "Path not found: ~q", [Path]),
     cors_reply_json(Request,
-                    json{'errors': [json{message: Msg}]},
-                    [status(403)]).
+                    json{'errors': [json{message: Msg, extensions: json{code: "NOT_FOUND"}}]},
+                    [status(404)]).
 handle_graphql_error(error(unknown_database(Organization, Database), _), Request) :-
     format(string(Msg), "Unknown database: ~s/~s", [Organization, Database]),
     cors_reply_json(Request,
-                    json{'errors': [json{message: Msg}]},
+                    json{'errors': [json{message: Msg, extensions: json{code: "NOT_FOUND"}}]},
                     [status(404)]).
 handle_graphql_error(error(immutable_graph_update(Desc), _), Request) :-
     resolve_absolute_string_descriptor(Path, Desc),
     format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.",
            [Path]),
     cors_reply_json(Request,
-                    json{'errors': [json{message: Msg}]},
+                    json{'errors': [json{message: Msg, extensions: json{code: "BAD_REQUEST"}}]},
                     [status(400)]).
 handle_graphql_error(error(bad_parameter_type(Param, Type, Value), _), Request) :-
     format(string(Msg), "Invalid value for parameter ~q (expected ~q): ~q",
