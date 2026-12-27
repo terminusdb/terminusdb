@@ -14,7 +14,7 @@
 :- use_module(core(api)).
 :- use_module(core(api/api_init), [update_system_graphs/0]).
 :- use_module(core(triple)).
-:- use_module(server(main), [terminus_server/2]).
+:- use_module(server(main), [terminus_server/2, print_warnings_and_halt_errors/0]).
 :- use_module(library(json)).
 :- use_module(core(query)).
 :- use_module(core(transaction), [open_descriptor/2, organization_database_name_uri/4]).
@@ -74,7 +74,7 @@ cli_toplevel :-
     % are long-lived and keep the daemon.
     (   Argv = [Cmd|_],
         memberchk(Cmd, [serve, mcp])
-    ->  true
+    ->  print_warnings_and_halt_errors
     ;   catch(set_prolog_flag(gc_thread, false), _, true)),
     initialise_log_settings,
     % serve's --port/--store envs must land before update_system_graphs
