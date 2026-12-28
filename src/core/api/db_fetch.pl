@@ -6,6 +6,7 @@
 
 
 :- use_module(core(util)).
+:- use_module(core(util/network_wait)).
 :- use_module(core(query)).
 :- use_module(core(account)).
 :- use_module(core(transaction)).
@@ -78,11 +79,12 @@ authorized_fetch(Authorization, URL, Repository_Head_Option, Payload_Option) :-
     terminusdb_version(Version),
 
     catch(
-        http_post(
-            Pack_URL, json(Document), Payload,
-            [request_header('Authorization'=Authorization),
-             request_header('TerminusDB-Version'=Version),
-             json_object(dict), status_code(Status)]),
+        while_waiting_for_a_server(
+            http_post(
+                Pack_URL, json(Document), Payload,
+                [request_header('Authorization'=Authorization),
+                 request_header('TerminusDB-Version'=Version),
+                 json_object(dict), status_code(Status)])),
         error(Err, _),
         throw(error(http_open_error(Err), _))
     ),
