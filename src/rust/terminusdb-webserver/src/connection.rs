@@ -31,6 +31,15 @@ impl Listener for HoldingListener {
 
     async fn accept(&mut self) -> (HoldingStream, SocketAddr) {
         let (stream, address) = Listener::accept(&mut self.0).await;
+        // The end of an answer in chunks is a small write of its own. The kernel
+        // would hold it back until the client acknowledges the part before it,
+        // and a client waits about 40 ms with that.
+        if let Err(e) = stream.set_nodelay(true) {
+            crate::log::log_warning(format!(
+                "[terminusdb-webserver] answers to {} can end late: {}",
+                address, e
+            ));
+        }
         let stream = HoldingStream {
             stream,
             closing: None,
@@ -153,6 +162,12 @@ mod tests {
         let client = TcpStream::connect(listener.local_addr().unwrap());
         let ((server, _), client) = tokio::join!(listener.accept(), client);
         (server, client.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_connection_sends_each_part_at_once() {
+        let (server, _client) = connected().await;
+        assert!(server.stream.nodelay().unwrap());
     }
 
     #[tokio::test]
