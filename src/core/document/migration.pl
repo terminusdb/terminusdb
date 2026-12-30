@@ -1239,7 +1239,7 @@ schema_concerns(Before, After, Concerns) :-
                 class_can_have_documents(Definition),
                 class_concern(Class, Before-Old_Supermap, After-New_Supermap, Narrowed, Class_Concern),
                 expand_concern(Class_Concern, Defaults, Concern),
-                prefix_expand_schema(Class, Defaults, Class_Ex)),
+                expand_dictionary_name(Class, Defaults, Class_Ex)),
             Unsorted),
     % A dict has no order that stays the same from one start to the next.
     sort(Unsorted, Concerns).
@@ -1273,7 +1273,7 @@ migration_concerns(Before, After, Operations, Concerns) :-
                 pairs_keys(Parts, Properties),
                 sort(Properties, Property_Set),
                 expand_concern(parts(Groups, Property_Set), Defaults, Concern),
-                prefix_expand_schema(Class, Defaults, Class_Ex)),
+                expand_dictionary_name(Class, Defaults, Class_Ex)),
             New),
     append(Changed, New, Concerns).
 
@@ -1289,8 +1289,16 @@ expand_concern(parts(Choices, Properties), Defaults, parts(Choices_Ex, Propertie
     expand_names(Defaults, Properties, Properties_Ex).
 
 expand_names(Defaults, Names, Names_Ex) :-
-    maplist({Defaults}/[Name, Name_Ex]>>prefix_expand_schema(Name, Defaults, Name_Ex),
+    maplist({Defaults}/[Name, Name_Ex]>>expand_dictionary_name(Name, Defaults, Name_Ex),
             Names, Names_Ex).
+
+% A name in the class dictionary is shortened with the default prefixes only. A
+% prefix that is not one of them belongs to an IRI that is complete, such as
+% mycorp:schema:name.
+expand_dictionary_name(Name, Defaults, Name_Ex) :-
+    catch(prefix_expand_schema(Name, Defaults, Name_Ex),
+          error(key_has_unknown_prefix(_), _),
+          Name_Ex = Name).
 
 /*
  * schema_change_concerns(+Validation_Object, -Concerns) is det.
@@ -4750,6 +4758,19 @@ concerns_of_change(Class, Definition, Concerns) :-
 test(unchanged_schema_concerns_nothing, []) :-
     concerned_schema(Schema),
     schema_concerns(Schema, Schema, []).
+
+test(a_name_with_an_undeclared_prefix_is_complete,
+     [setup(global_prefix_expand(rdfs:label, Label)),
+      true(Concerns == ['mycorp:schema:B'-parts([], ['mycorp:schema:st', Label])])]) :-
+    Before = json{ '@context' : json{},
+                   'mycorp:schema:St' : json{ '@type':'Enum', '@id':'mycorp:schema:St', '@value':[a, b] },
+                   'mycorp:schema:B' : json{ '@type':'Class', '@id':'mycorp:schema:B',
+                                             'mycorp:schema:st':'mycorp:schema:St',
+                                             'rdfs:label':'mycorp:schema:St' } },
+    schema_concerns(Before,
+                    Before.put('mycorp:schema:St',
+                               json{ '@type':'Enum', '@id':'mycorp:schema:St', '@value':[a] }),
+                    Concerns).
 
 test(new_required_property_concerns_the_class_and_its_heirs, []) :-
     concerns_of_change('Parent',
