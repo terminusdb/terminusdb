@@ -961,6 +961,14 @@ apply_commit_on_commit(Us_Repo_Context, Them_Repo_Askable, Us_Commit_Uri, Them_C
         New_Commit_Id,
         New_Commit_Uri).
 
+% A commit that leaves a graph alone has the layer of its parent for it. That
+% layer holds an earlier change, which is not a part of this commit.
+apply_layer_change(Us_Repo_Context,Them_Repo_Askable,Us_Commit_Uri,Them_Commit_Uri,Type, Us_Layer_Uri) :-
+    layer_uri_for_commit(Them_Repo_Askable, Them_Commit_Uri, Type, Them_Layer_Uri),
+    commit_uri_to_parent_uri(Them_Repo_Askable, Them_Commit_Uri, Them_Parent_Uri),
+    layer_uri_for_commit(Them_Repo_Askable, Them_Parent_Uri, Type, Them_Layer_Uri),
+    layer_uri_for_commit(Us_Repo_Context, Us_Commit_Uri, Type, Us_Layer_Uri),
+    !.
 apply_layer_change(Us_Repo_Context,Them_Repo_Askable,Us_Commit_Uri,Them_Commit_Uri,Type, New_Layer_Uri) :-
 
     layer_uri_for_commit(Them_Repo_Askable, Them_Commit_Uri, Type, Them_Layer_Uri),

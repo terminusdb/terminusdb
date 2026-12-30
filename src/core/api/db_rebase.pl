@@ -79,14 +79,13 @@ cycle_context(Context, New_Context, New_Transaction_Object, Validation_Object) :
     create_context(New_Transaction_Object, New_Context).
 
 % A replayed commit is already written when it is validated, so its graphs do
-% not show as changed. The replay writes a layer for every graph, also for one
-% which the commit leaves alone, so the triples of the layer have to tell what
-% changed.
-mark_changes_of_commit(Validation_Object, New_Validation_Object) :-
-    maplist(mark_graph_changes,
+% not show as changed. A graph that has the layer of the parent commit is left
+% alone by the commit; the triples of that layer are an earlier change.
+mark_changes_of_commit(Repo_Context, Commit_Uri, Validation_Object, New_Validation_Object) :-
+    maplist(mark_graph_changes(Repo_Context, Commit_Uri, schema),
             Validation_Object.schema_objects,
             Schema_Objects),
-    maplist(mark_graph_changes,
+    maplist(mark_graph_changes(Repo_Context, Commit_Uri, instance),
             Validation_Object.instance_objects,
             Instance_Objects),
     New_Validation_Object = (Validation_Object.put(_{ schema_objects: Schema_Objects,
@@ -94,14 +93,21 @@ mark_changes_of_commit(Validation_Object, New_Validation_Object) :-
 
 % The replay writes triples, so all of them need the check and not only the
 % links between documents.
-mark_graph_changes(Graph, New_Graph) :-
+mark_graph_changes(Repo_Context, Commit_Uri, Type, Graph, New_Graph) :-
     (   validation_object_has_layer(Graph),
+        \+ has_layer_of_parent(Repo_Context, Commit_Uri, Type),
         graph_inserts_deletes(Graph.put(changed, true), Inserts, Deletes),
         Inserts + Deletes > 0
     ->  Changed = true
     ;   Changed = false
     ),
     New_Graph = Graph.put(_{ changed: Changed, triple_update: true }).
+
+has_layer_of_parent(Repo_Context, Commit_Uri, Type) :-
+    layer_uri_for_commit(Repo_Context, Commit_Uri, Type, Layer_Uri),
+    commit_uri_to_parent_uri(Repo_Context, Commit_Uri, Parent_Uri),
+    layer_uri_for_commit(Repo_Context, Parent_Uri, Type, Layer_Uri),
+    !.
 
 apply_commit_chain(Our_Repo_Context, _Their_Repo_Context, Us_Commit_Uri, _Author, _Auth_Object, _Resolution, [], [], Us_Commit_Uri, Our_Repo_Context, []) :-
     !,
@@ -134,7 +140,8 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
 
     transaction_objects_to_validation_objects([Our_Commit_Transaction], [Our_Commit_Validation_Object_Unchanged]),
 
-    mark_changes_of_commit(Our_Commit_Validation_Object_Unchanged,
+    mark_changes_of_commit(Our_Repo_Context2, New_Commit_Uri,
+                           Our_Commit_Validation_Object_Unchanged,
                            Our_Commit_Validation_Object),
 
     % validate the branch context

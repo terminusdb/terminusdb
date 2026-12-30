@@ -200,4 +200,77 @@ describe('rebase-conflict-resolution', function () {
     const doc = await request(agent.get(`/api/document/admin/${local}/local/branch/other?id=Thing/t`))
     expect(doc.body.tags.slice().sort()).to.deep.equal(['x', 'y', 'z'])
   })
+
+  describe('a replayed commit', function () {
+    const Kind = (...values) => ({ '@type': 'Enum', '@id': 'Kind', '@value': values })
+    const Item = {
+      '@type': 'Class',
+      '@id': 'Item',
+      '@key': { '@type': 'Lexical', '@fields': ['name'] },
+      name: 'xsd:string',
+      kind: { '@type': 'Optional', '@class': 'Kind' },
+      note: { '@type': 'Optional', '@class': 'xsd:string' },
+    }
+    const Spare = { '@type': 'Class', '@id': 'Spare', name: 'xsd:string' }
+    const item = (name, more) => ({ '@type': 'Item', name, ...more })
+    let path
+
+    const where = (branch) => `/api/document/${path}/local/branch/${branch}`
+    const write = async (method, branch, body, query) => {
+      const r = await request(agent[method](where(branch)).query({ author: 'a', message: 'm', ...query }).send(body))
+      expect(r.status, r.text).to.be.oneOf([200, 204])
+    }
+    const inSchema = { graph_type: 'schema' }
+    const read = async (branch, query) => (await agent.get(where(branch)).query({ as_list: true, ...query })).body
+    const onto = () => request(agent.post(`/api/rebase/${path}/local/branch/other`)
+      .send({ author: 'a', rebase_from: `${path}/local/branch/main` }))
+
+    beforeEach(async function () {
+      path = `admin/${dbName}-${Math.random().toString(36).slice(2, 8)}`
+      await request(agent.post(`/api/db/${path}`).send({ label: 'replay' }))
+      await write('post', 'main', [Kind('a', 'b'), Item, Spare], inSchema)
+      await write('post', 'main', [item('0', { kind: 'a' }), item('1')])
+      await request(agent.post(`/api/branch/${path}/local/branch/other`).send({ origin: `${path}/local/branch/main` }))
+    })
+
+    afterEach(async function () {
+      await request(agent.delete(`/api/db/${path}`))
+    })
+
+    const changes = {
+      'a new value of an enum': () => write('put', 'main', Kind('a', 'b', 'c'), inSchema),
+      'a property that is gone': () => write('put', 'main', { ...Item, note: undefined }, inSchema),
+      'a class that is gone': () => write('delete', 'main', ['Spare'], inSchema),
+    }
+    for (const [name, change] of Object.entries(changes)) {
+      it(`of documents keeps ${name}`, async function () {
+        await change()
+        await write('post', 'other', item('2', { kind: 'b' }))
+        const r = await onto()
+        expect(r.status, r.text).to.equal(200)
+        expect(await read('other', inSchema)).to.deep.equal(await read('main', inSchema))
+        expect((await read('other')).map((d) => d.name)).to.have.members(['0', '1', '2'])
+      })
+    }
+
+    it('of documents is refused when a value is gone', async function () {
+      await write('put', 'main', Kind('a'), inSchema)
+      await write('post', 'other', item('2', { kind: 'b' }))
+      const before = await read('other')
+      const r = await onto()
+      expect(r.status, r.text).to.equal(400)
+      expect(r.text).to.contain('not_a_valid_enum')
+      expect(await read('other')).to.deep.equal(before)
+    })
+
+    it('of the schema keeps the documents', async function () {
+      await write('delete', 'main', ['Item/1'])
+      await write('put', 'main', item('0'))
+      await write('put', 'other', Kind('a', 'b', 'c'), inSchema)
+      const r = await onto()
+      expect(r.status, r.text).to.equal(200)
+      expect(await read('other')).to.deep.equal(await read('main'))
+      expect((await read('other', { ...inSchema, id: 'Kind', as_list: false }))['@value']).to.deep.equal(['a', 'b', 'c'])
+    })
+  })
 })
