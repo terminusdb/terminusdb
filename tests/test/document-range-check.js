@@ -254,6 +254,93 @@ describe('document-range-check', function () {
       .to.include({ class: schemaOf('Wrong'), actual_class: schemaOf('Right') })
   })
 
+  describe('a change inside a List that is stored', function () {
+    const setSchema = (schema) => agent.put(api.path.db(agent)).send({ schema })
+    const add = (subject, predicate, object) => triple('AddTriple', node(subject), predicate, valueNode(object))
+    const remove = (subject, predicate, object) => triple('DeleteTriple', node(subject), predicate, valueNode(object))
+    const cell = (id, member, rest) => [add(id, 'rdf:type', 'rdf:List'), add(id, 'rdf:first', member), add(id, 'rdf:rest', rest)]
+
+    // The cells of a List, in order.
+    async function cells (id) {
+      const links = (await run(triple('Triple', nodeVariable('From'), 'rdf:rest', valueVariable('To')))).body.bindings
+      const next = new Map(links.map(({ From, To }) => [From, To]))
+      let at = (await run(triple('Triple', node(id), 'ref', valueVariable('Head')))).body.bindings[0].Head
+      const found = []
+      for (; next.has(at); at = next.get(at)) { found.push(at) }
+      return found
+    }
+
+    async function store (type, id, ref) {
+      accepted(await setSchema(false))
+      accepted(await insert({ '@type': type, '@id': id, ref }))
+      accepted(await setSchema(true))
+      return cells(id)
+    }
+
+    for (const others of [false, true]) {
+      describe(others ? 'with Lists of other classes in the schema' : 'with one List in the schema', function () {
+        beforeEach(async function () {
+          if (others) {
+            await document.insert(agent, {
+              schema: [
+                { '@type': 'Class', '@id': 'WithNames', '@key': key, names: { '@type': 'List', '@class': 'xsd:string' } },
+                { '@type': 'Class', '@id': 'WithWrongs', '@key': key, ref: { '@type': 'List', '@class': 'Wrong' } },
+              ],
+            })
+          }
+        })
+
+        it('checks the member that takes the place of another', async function () {
+          const [, second] = await store('WithList', 'WithList/x', ['Right/r', 'Right/r', 'Wrong/w'])
+          const put = (member) => run(and(remove(second, 'rdf:first', 'Right/r'), add(second, 'rdf:first', member)))
+          namesEverything(refused(await put('Wrong/w'), 'list_element_of_wrong_type'), 'WithList/x')
+          accepted(await put('Below/b'))
+          expect((await read('WithList/x')).ref).to.deep.equal(['Right/r', 'Below/b', 'Wrong/w'])
+        })
+
+        it('checks a cell that is put between two others, and not the cells after it', async function () {
+          const [first, second] = await store('WithList', 'WithList/x', ['Right/r', 'Right/r', 'Wrong/w'])
+          const put = (member) => run(and(remove(first, 'rdf:rest', second), add(first, 'rdf:rest', 'Cons/new'), ...cell('Cons/new', member, second)))
+          namesEverything(refused(await put('Wrong/w'), 'list_element_of_wrong_type'), 'WithList/x')
+          accepted(await put('Below/b'))
+          expect((await read('WithList/x')).ref).to.deep.equal(['Right/r', 'Below/b', 'Right/r', 'Wrong/w'])
+        })
+
+        it('lets a cell be taken out before a wrong member that is stored', async function () {
+          const [first, second, third] = await store('WithList', 'WithList/x', ['Right/r', 'Right/r', 'Wrong/w'])
+          accepted(await run(and(
+            remove(first, 'rdf:rest', second), remove(second, 'rdf:rest', third), remove(second, 'rdf:first', 'Right/r'), remove(second, 'rdf:type', 'rdf:List'),
+            add(first, 'rdf:rest', third),
+          )))
+          expect((await read('WithList/x')).ref).to.deep.equal(['Right/r', 'Wrong/w'])
+        })
+
+        it('checks only the new cell at the head in a Turtle replace', async function () {
+          await store('WithList', 'WithList/x', ['Right/r', 'Wrong/w'])
+          const stored = await turtle()
+          const withHead = (member) => stored.replace(/(<WithList\/x>[\s\S]*?scm:ref )(<[^>]+>)/, '$1<Cons/head>') +
+            `\n<Cons/head> a rdf:List ; rdf:first <${member}> ; rdf:rest ${stored.match(/<WithList\/x>[\s\S]*?scm:ref (<[^>]+>)/)[1]} .\n`
+          refused(await triples.replaceIntoBranch(agent, withHead('Wrong/w')).unverified(), 'list_element_of_wrong_type')
+          await triples.replaceIntoBranch(agent, withHead('Below/b'))
+          expect((await read('WithList/x')).ref).to.deep.equal(['Below/b', 'Right/r', 'Wrong/w'])
+        })
+      })
+    }
+
+    it('checks every cell that comes from the List of another property', async function () {
+      await document.insert(agent, { schema: { '@type': 'Class', '@id': 'WithWrongs', '@key': key, ref: { '@type': 'List', '@class': 'Wrong' } } })
+      accepted(await insert({ '@type': 'WithWrongs', '@id': 'WithWrongs/x', ref: ['Wrong/w', 'Wrong/w'] }))
+      accepted(await insert({ '@type': 'WithList', '@id': 'WithList/x', ref: ['Right/r', 'Right/r'] }))
+      const wrong = await cells('WithWrongs/x')
+      const right = await cells('WithList/x')
+      const r = await run(and(
+        remove(wrong[0], 'rdf:rest', wrong[1]), add(wrong[0], 'rdf:rest', 'rdf:nil'),
+        remove(right[1], 'rdf:rest', 'rdf:nil'), add(right[1], 'rdf:rest', wrong[1]),
+      ))
+      namesEverything(refused(r, 'list_element_of_wrong_type'), 'WithList/x')
+    })
+  })
+
   describe('a wrong link that is in the store', function () {
     const id = 'Required/old'
     const setSchema = (schema) => agent.put(api.path.db(agent)).send({ schema })

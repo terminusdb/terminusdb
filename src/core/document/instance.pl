@@ -17,7 +17,6 @@
 
 % performance
 :- use_module(library(apply)).
-:- use_module(library(assoc)).
 :- use_module(library(yall)).
 :- use_module(library(apply_macros)).
 
@@ -637,7 +636,9 @@ refute_object_type(Schema,Validation_Object, Class,S_Id,P_Id,Witness) :-
         schema_class_predicate_type(Schema, Class, Predicate, Type),
         (   refute_object_type_(Schema,Type,Validation_Object,Object,Unplaced)
         *-> true
-        ;   refute_reference(Type,Validation_Object,Layer,O,Unplaced)
+        ;   % The first check has read every member of a list.
+            Type \= list(_),
+            refute_reference(Type,Validation_Object,Layer,O,Unplaced)
         ),
         terminus_store:subject_id(Layer, Subject_String, S_Id),
         placed_witness(Layer, Subject_String, Predicate, Unplaced, Witness)
@@ -793,6 +794,15 @@ refute_abstract(Validation_Object, S_Id, Class, Witness) :-
                   subject: Subject
               }.
 
+refute_added_class(Validation_Object, S_Id, Type_Id, Witness) :-
+    instance_layer(Validation_Object, Layer),
+    terminus_store:id_triple_addition(Layer, S_Id, Type_Id, Class_Id),
+    terminus_store:object_id(Layer, Object, Class_Id),
+    arg(1, Object, Class_String),
+    atom_string(Class, Class_String),
+    \+ is_storage_class(Class),
+    refute_simple_class(Validation_Object, Class, Witness).
+
 refute_typed_subject(Schema,Validation_Object,S_Id,Class,Witness) :-
     subject_predicate_changed(Validation_Object,S_Id,P_Id),
     % We also need to check arrays / lists for coherence here?
@@ -803,6 +813,7 @@ refute_typed_subject(Schema,Validation_Object,S_Id,Class,Witness) :-
     ->  (   refute_built_in(Validation_Object,S_Id,P_Id,Witness)
         ;   global_prefix_expand(rdf:type, Predicate),
             (   refute_subject_deletion(Validation_Object, S_Id, Witness)
+            ;   refute_added_class(Validation_Object, S_Id, P_Id, Witness)
             ;   refute_subject_type_change(Validation_Object,S_Id,Witness)
             ;   refute_cardinality_new(Schema,Validation_Object,S_Id,Class,Witness)))
     ;   schema_is_abstract(Schema,Class)
@@ -1250,6 +1261,126 @@ was_in_list(Validation_Object, L, O) :-
     triple(Instance, L, Rdf_First, node(O)).
 
 /*
+ * link_check(+Validation_Object, -Check) is semidet.
+ *
+ * What the check of the links of a commit needs. The links are read by their
+ * numbers in the layer, and Known remembers for the commit which class fits
+ * where, so names are read only for a link that is refused.
+ */
+link_check(Validation_Object, check(Validation_Object, Layer, Type_Id, Known)) :-
+    instance_layer(Validation_Object, Layer),
+    rdf_type(Rdf_Type),
+    predicate_id(Layer, Rdf_Type, Type_Id),
+    trie_new(Known).
+
+:- meta_predicate known(+, +, 0).
+known(check(_, _, _, Known), Question, Goal) :-
+    (   trie_lookup(Known, Question, Answer)
+    ->  true
+    ;   (   call(Goal)
+        ->  Answer = true
+        ;   Answer = false
+        ),
+        trie_insert(Known, Question, Answer)
+    ),
+    Answer == true.
+
+node_name(Layer, Id, Name) :-
+    subject_id(Layer, Name_String, Id),
+    atom_string(Name, Name_String).
+
+/*
+ * kind_of_value(+Check, +Id, -Kind) is semidet.
+ *
+ * Kind is the number of the class of a node, or node(Id) for a node without a
+ * class. The class of a node is not proven when a document is read. Every other
+ * value is proven then, and has no kind here.
+ */
+kind_of_value(check(_, Layer, Type_Id, _), Id, Kind) :-
+    (   id_triple(Layer, Id, Type_Id, Class_Id)
+    ->  Kind = Class_Id
+    ;   object_id(Layer, Object, node(_)),
+        Kind = node(Id)
+    ).
+
+% Fails also for a value that fits but needs a look at its name.
+class_takes_kind(Check, Class, Kind) :-
+    known(Check, takes(Class, Kind), class_takes_kind_(Kind, Class, Check)).
+
+class_takes_kind_(_Kind, Class, check(Validation_Object, _, _, _)) :-
+    (   is_internal_json_class(Class)
+    ;   database_schema(Validation_Object, Schema),
+        is_schema_foreign(Schema, Class)
+    ),
+    !.
+class_takes_kind_(node(Id), Class, check(Validation_Object, Layer, _, _)) :-
+    !,
+    (   is_enum(Validation_Object, Class)
+    ->  object_id(Layer, Node, Id),
+        \+ refute_value(Class, Validation_Object, Layer, Node, _)
+    ;   true
+    ).
+class_takes_kind_(Class_Id, Class, check(Validation_Object, Layer, _, _)) :-
+    \+ is_enum(Validation_Object, Class),
+    node_name(Layer, Class_Id, Node_Class),
+    database_schema(Validation_Object, Schema),
+    once(schema_class_subsumed(Schema, Node_Class, Class)).
+
+property_takes_kind(Check, Class_Id, Predicate_Id, Kind) :-
+    known(Check, property(Class_Id, Predicate_Id, Kind),
+          (   property_type(Check, Class_Id, Predicate_Id, _),
+              forall(property_type(Check, Class_Id, Predicate_Id, Type),
+                     type_takes_kind(Type, Check, Kind))
+          )).
+
+property_type(check(Validation_Object, Layer, _, _), Class_Id, Predicate_Id, Type) :-
+    node_name(Layer, Class_Id, Class),
+    predicate_id(Layer, Predicate_String, Predicate_Id),
+    atom_string(Predicate, Predicate_String),
+    class_predicate_type(Validation_Object, Class, Predicate, Type).
+
+type_takes_kind(list(_), _Check, _Kind) :-
+    !,
+    fail.
+type_takes_kind(array(_, _), check(_, Layer, _, _), Kind) :-
+    !,
+    integer(Kind),
+    node_name(Layer, Kind, Class),
+    is_array_type(Class).
+type_takes_kind(Type, Check, Kind) :-
+    (   declared_class(Type, Class)
+    ->  class_takes_kind(Check, Class, Kind)
+    ;   true
+    ).
+
+% Every List, or every Array, that the schema declares takes the kind.
+collections_take_kind(Check, Collection, Kind) :-
+    known(Check, collections(Collection, Kind),
+          \+ (   collection_class(Check, Collection, Class),
+                 \+ class_takes_kind(Check, Class, Kind)
+             )).
+
+collection_class(check(Validation_Object, _, _, _), Collection, Class) :-
+    database_schema(Validation_Object, Schema),
+    collection_type(Collection, Collection_Type),
+    distinct(Class,
+             (   xrdf(Schema, Type, rdf:type, Collection_Type),
+                 xrdf(Schema, Type, sys:class, Class)
+             )).
+
+collection_type(list, Type) :-
+    global_prefix_expand(sys:'List', Type).
+collection_type(array, Type) :-
+    global_prefix_expand(sys:'Array', Type).
+
+storage_node(Check, Class_Id) :-
+    Check = check(_, Layer, _, _),
+    known(Check, storage(Class_Id),
+          (   node_name(Layer, Class_Id, Class),
+              is_storage_class(Class)
+          )).
+
+/*
  * refute_added_reference(+Validation_Object, -Witness) is nondet.
  *
  * ∀ +(s,p,o). s:C ∧ range(C,p)=T ⇒ o:T
@@ -1258,37 +1389,64 @@ was_in_list(Validation_Object, L, O) :-
  * companions.
  */
 refute_added_reference(Validation_Object, Witness) :-
-    instance_layer(Validation_Object, Layer),
-    reference_to_check(Layer, S, P_String, O),
-    node_class(Layer, S, C),
-    \+ is_storage_class(C),
-    atom_string(P, P_String),
-    (   class_predicate_type(Validation_Object, C, P, _)
-    ->  class_predicate_type(Validation_Object, C, P, Type),
-        refute_reference(Type, Validation_Object, Layer, O, Unplaced),
-        placed_witness(Layer, S, P, Unplaced, Witness)
+    link_check(Validation_Object, Check),
+    link_to_check(Check, S_Id, P_Id, O_Id, Origin),
+    class_of_subject(Check, S_Id, C_Id),
+    \+ storage_node(Check, C_Id),
+    kind_of_value(Check, O_Id, Kind),
+    \+ property_takes_kind(Check, C_Id, P_Id, Kind),
+    refute_link(Check, link(S_Id, C_Id, P_Id, O_Id), Origin, Witness).
+
+% A document with an array has a link to each entry of it.
+class_of_subject(check(_, Layer, Type_Id, Known), S_Id, C_Id) :-
+    (   trie_lookup(Known, class(S_Id), C_Id)
+    ->  true
+    ;   id_triple(Layer, S_Id, Type_Id, C_Id),
+        trie_insert(Known, class(S_Id), C_Id)
+    ).
+
+link_to_check(check(_, Layer, Type_Id, _), S_Id, P_Id, O_Id, Origin) :-
+    id_triple_addition(Layer, S_Id, P_Id, O_Id),
+    P_Id =\= Type_Id,
+    Origin = holder(S_Id, P_Id).
+link_to_check(check(_, Layer, Type_Id, _), S_Id, P_Id, O_Id, anywhere) :-
+    % Another class for a node gives the links that it keeps another range.
+    id_triple_removal(Layer, S_Id, Type_Id, _),
+    once(id_triple_addition(Layer, S_Id, Type_Id, _)),
+    id_triple(Layer, S_Id, P_Id, O_Id),
+    P_Id =\= Type_Id,
+    \+ id_triple_addition(Layer, S_Id, P_Id, O_Id).
+
+refute_link(Check, link(S_Id, C_Id, P_Id, O_Id), Origin, Witness) :-
+    Check = check(Validation_Object, Layer, Type_Id, _),
+    object_id(Layer, O, O_Id),
+    (   property_type(Check, C_Id, P_Id, _)
+    ->  property_type(Check, C_Id, P_Id, Type),
+        (   Type = list(Class),
+            O = node(_)
+        ->  (   id_triple_addition(Layer, S_Id, Type_Id, _)
+            ->  List_Origin = anywhere
+            ;   List_Origin = Origin
+            ),
+            refute_list(Check, Class, O_Id, List_Origin, Unplaced)
+        ;   refute_reference(Type, Validation_Object, Layer, O, Unplaced)
+        ),
+        placed_link_witness(Check, S_Id, P_Id, Unplaced, Witness)
     ;   O = node(Node),
         is_document(Validation_Object, Node),
+        node_name(Layer, C_Id, C),
+        predicate_id(Layer, P_String, P_Id),
+        atom_string(P, P_String),
         Witness = json{ '@type' : unknown_property_for_type,
                         property : P,
                         type : C }
     ).
 
-reference_to_check(Layer, S, P, O) :-
-    triple_addition(Layer, S, P, O),
-    is_unproven(O).
-reference_to_check(Layer, S, P, O) :-
-    % Another class for a node gives the links that it keeps another range.
-    rdf_type(Rdf_Type),
-    triple_removal(Layer, S, Rdf_Type, _),
-    once(triple_addition(Layer, S, Rdf_Type, _)),
-    triple(Layer, S, P, O),
-    \+ atom_string(Rdf_Type, P),
-    \+ triple_addition(Layer, S, P, O),
-    is_unproven(O).
-
-% The class of a node is not proven when a document is read.
-is_unproven(node(_)).
+placed_link_witness(check(_, Layer, _, _), S_Id, P_Id, Unplaced, Witness) :-
+    subject_id(Layer, S, S_Id),
+    predicate_id(Layer, P_String, P_Id),
+    atom_string(P, P_String),
+    placed_witness(Layer, S, P, Unplaced, Witness).
 
 % What a collection or a JSON value is stored as. No schema defines these.
 is_storage_class(Class) :-
@@ -1299,21 +1457,31 @@ is_storage_class(Class) :-
     ),
     !.
 
-refute_reference(list(C), Validation_Object, Layer, node(List), Witness) :-
-    !,
-    node_class(Layer, List, Class),
-    atom_string(List_Atom, List),
-    (   is_list_type(Class)
-    ->  list_member_to_check(Layer, List, added, Member),
-        refute_value(C, Validation_Object, Layer, Member, Object),
-        Witness = witness{ '@type': list_element_of_wrong_type,
-                           class: C,
-                           object: Object,
-                           list: List_Atom }
-    ;   Witness = witness{ '@type': not_a_valid_list,
-                           class: C,
-                           list: List_Atom }
+refute_list(Check, Class, List_Id, Origin, Witness) :-
+    Check = check(_, Layer, Type_Id, _),
+    id_triple(Layer, List_Id, Type_Id, List_Class_Id),
+    node_name(Layer, List_Class_Id, List_Class),
+    (   is_list_type(List_Class)
+    ->  arrived_member(Check, List_Id, Origin, Member_Id),
+        refute_list_member(Check, Class, List_Id, Member_Id, Witness)
+    ;   node_name(Layer, List_Id, List),
+        Witness = witness{ '@type': not_a_valid_list,
+                           class: Class,
+                           list: List }
     ).
+
+refute_list_member(Check, Class, List_Id, Member_Id, Witness) :-
+    Check = check(Validation_Object, Layer, _, _),
+    kind_of_value(Check, Member_Id, Kind),
+    \+ class_takes_kind(Check, Class, Kind),
+    object_id(Layer, Member, Member_Id),
+    refute_value(Class, Validation_Object, Layer, Member, Object),
+    node_name(Layer, List_Id, List),
+    Witness = witness{ '@type': list_element_of_wrong_type,
+                       class: Class,
+                       object: Object,
+                       list: List }.
+
 refute_reference(array(C, _), _Validation_Object, Layer, node(Array), Witness) :-
     !,
     node_class(Layer, Array, Class),
@@ -1369,110 +1537,155 @@ refute_stored_value(node(Node), C, Schema, Layer) :-
  * refute_added_member(+Validation_Object, -Witness) is nondet.
  *
  * A commit can change an array or a list and not the property that holds it.
+ * That property is looked for only when a collection of the schema does not take
+ * the member, because the way back from a cell is as long as the list before it.
  */
 refute_added_member(Validation_Object, Witness) :-
-    instance_layer(Validation_Object, Layer),
+    link_check(Validation_Object, Check),
+    Check = check(_, Layer, Type_Id, _),
     global_prefix_expand(sys:value, Sys_Value),
-    triple_addition(Layer, Array, Sys_Value, Member),
-    is_unproven(Member),
-    node_class(Layer, Array, Array_Class),
-    is_array_type(Array_Class),
-    held_collection(Validation_Object, Layer, Array, S, P, array(C, _)),
-    refute_value(C, Validation_Object, Layer, Member, Object),
-    atom_string(Array_Atom, Array),
-    placed_witness(Layer, S, P,
-                   witness{ '@type': array_instance_not_of_class,
-                            class: C,
-                            object: Object,
-                            array: Array_Atom },
-                   Witness).
+    predicate_id(Layer, Sys_Value, Value_Id),
+    id_triple_addition(Layer, Array_Id, Value_Id, Member_Id),
+    kind_of_value(Check, Member_Id, Kind),
+    \+ collections_take_kind(Check, array, Kind),
+    id_triple(Layer, S_Id, P_Id, Array_Id),
+    id_triple(Layer, S_Id, Type_Id, C_Id),
+    \+ storage_node(Check, C_Id),
+    \+ array_takes_kind(Check, C_Id, P_Id, Kind),
+    property_type(Check, C_Id, P_Id, array(Class, _)),
+    \+ class_takes_kind(Check, Class, Kind),
+    subject_id(Layer, Array_String, Array_Id),
+    once(( node_class(Layer, Array_String, Array_Class),
+           is_array_type(Array_Class) )),
+    object_id(Layer, Member, Member_Id),
+    refute_value(Class, Validation_Object, Layer, Member, Object),
+    atom_string(Array, Array_String),
+    placed_link_witness(Check, S_Id, P_Id,
+                        witness{ '@type': array_instance_not_of_class,
+                                 class: Class,
+                                 object: Object,
+                                 array: Array },
+                        Witness).
 refute_added_member(Validation_Object, Witness) :-
-    instance_layer(Validation_Object, Layer),
-    findall(Cell, changed_cell(Layer, Cell), Changed),
-    Changed \= [],
-    sort(Changed, Cells),
-    heads_of_cells(Cells, Layer, Heads),
-    member(List, Heads),
-    held_collection(Validation_Object, Layer, List, S, P, list(C)),
-    list_member_to_check(Layer, List, kept, Member),
-    refute_value(C, Validation_Object, Layer, Member, Object),
-    atom_string(List_Atom, List),
-    placed_witness(Layer, S, P,
-                   witness{ '@type': list_element_of_wrong_type,
-                            class: C,
-                            object: Object,
-                            list: List_Atom },
-                   Witness).
+    link_check(Validation_Object, Check),
+    Check = check(_, Layer, Type_Id, _),
+    findall(Cell_Id-Member_Id,
+            (   member_of_kept_cell(Check, Cell_Id, Member_Id),
+                kind_of_value(Check, Member_Id, Kind),
+                \+ collections_take_kind(Check, list, Kind)
+            ),
+            Doubtful),
+    Doubtful \== [],
+    pairs_keys(Doubtful, Cells),
+    holders_of_cells(Check, Cells, Holders),
+    member(holder(S_Id, P_Id, List_Id), Holders),
+    id_triple(Layer, S_Id, Type_Id, C_Id),
+    \+ storage_node(Check, C_Id),
+    property_type(Check, C_Id, P_Id, list(Class)),
+    findall(Cell_Id-Unplaced,
+            (   member(Cell_Id-Member_Id, Doubtful),
+                refute_list_member(Check, Class, List_Id, Member_Id, Unplaced)
+            ),
+            Refused),
+    Refused \== [],
+    cell_of_list(Check, List_Id, Cell_Id),
+    member(Cell_Id-Unplaced, Refused),
+    placed_link_witness(Check, S_Id, P_Id, Unplaced, Witness).
 
-held_collection(Validation_Object, Layer, Collection, S, P, Type) :-
-    triple(Layer, S, P_String, node(Collection)),
-    node_class(Layer, S, S_Class),
-    \+ is_storage_class(S_Class),
-    atom_string(P, P_String),
-    class_predicate_type(Validation_Object, S_Class, P, Type).
-
-% A cell that was in the store, with another member or another cell after it.
-changed_cell(Layer, Cell) :-
-    (   rdf_first(Predicate)
-    ;   rdf_rest(Predicate)
-    ),
-    triple_addition(Layer, Cell, Predicate, _),
-    rdf_type(Rdf_Type),
-    \+ triple_addition(Layer, Cell, Rdf_Type, _).
+array_takes_kind(Check, Class_Id, Predicate_Id, Kind) :-
+    known(Check, array(Class_Id, Predicate_Id, Kind),
+          forall(property_type(Check, Class_Id, Predicate_Id, array(Class, _)),
+                 class_takes_kind(Check, Class, Kind))).
 
 /*
- * heads_of_cells(+Cells, +Layer, -Heads) is det.
+ * member_of_kept_cell(+Check, -Cell_Id, -Member_Id) is nondet.
  *
- * Heads are the first cells of the lists that Cells are in. Each cell is seen
- * once, so many changes in one long list stay in proportion to the list.
+ * Cell_Id was in the store. The commit gives it another member, or another cell
+ * after it, through which Member_Id comes to its list.
  */
-heads_of_cells(Cells, Layer, Heads) :-
-    empty_assoc(Seen),
-    heads_of_cells(Cells, Layer, Seen, [], Unsorted),
-    sort(Unsorted, Heads).
+member_of_kept_cell(Check, Cell_Id, Member_Id) :-
+    Check = check(_, Layer, _, _),
+    cell_predicate_ids(Layer, First_Id, _),
+    id_triple_addition(Layer, Cell_Id, First_Id, Member_Id),
+    \+ is_added_node(Check, Cell_Id).
+member_of_kept_cell(Check, Cell_Id, Member_Id) :-
+    Check = check(_, Layer, _, _),
+    cell_predicate_ids(Layer, _, Rest_Id),
+    id_triple_addition(Layer, Cell_Id, Rest_Id, Next_Id),
+    \+ is_added_node(Check, Cell_Id),
+    arrived_member(Check, Next_Id, holder(Cell_Id, Rest_Id), Member_Id).
 
-heads_of_cells([], _Layer, _Seen, Heads, Heads).
-heads_of_cells([Cell|Cells], Layer, Seen, Heads0, Heads) :-
-    (   get_assoc(Cell, Seen, _)
-    ->  heads_of_cells(Cells, Layer, Seen, Heads0, Heads)
-    ;   put_assoc(Cell, Seen, true, Seen1),
-        rdf_rest(Rdf_Rest),
-        findall(Previous, triple(Layer, Previous, Rdf_Rest, node(Cell)), Previous_Cells),
-        append(Previous_Cells, Cells, Next_Cells),
-        (   triple(Layer, _, P, node(Cell)),
-            \+ atom_string(Rdf_Rest, P)
-        ->  Heads1 = [Cell|Heads0]
-        ;   Heads1 = Heads0
-        ),
-        heads_of_cells(Next_Cells, Layer, Seen1, Heads1, Heads)
+is_added_node(check(_, Layer, Type_Id, _), Node_Id) :-
+    once(id_triple_addition(Layer, Node_Id, Type_Id, _)).
+
+cell_predicate_ids(Layer, First_Id, Rest_Id) :-
+    rdf_first(Rdf_First),
+    rdf_rest(Rdf_Rest),
+    predicate_id(Layer, Rdf_First, First_Id),
+    predicate_id(Layer, Rdf_Rest, Rest_Id).
+
+/*
+ * arrived_member(+Check, +Cell_Id, +Origin, -Member_Id) is nondet.
+ *
+ * The members from Cell_Id on that come to a list by a link that the commit
+ * adds. Origin is holder(Subject_Id, Predicate_Id) for that link. A cell that
+ * this subject led to before the commit too is still in its list, with the cells
+ * after it. Origin is anywhere when every member must be seen.
+ */
+arrived_member(Check, Cell_Id, Origin, Member_Id) :-
+    Check = check(_, Layer, _, _),
+    cell_predicate_ids(Layer, First_Id, Rest_Id),
+    arrived_member(Check, First_Id-Rest_Id, Cell_Id, Origin, seen(Cell_Id, 1, 1), Member_Id).
+
+arrived_member(Check, Ids, Cell_Id, Origin, Seen, Member_Id) :-
+    Check = check(_, Layer, _, _),
+    Ids = First_Id-Rest_Id,
+    (   Origin == anywhere
+    ->  Next_Origin = anywhere
+    ;   is_added_node(Check, Cell_Id)
+    ->  Next_Origin = Origin
+    ;   \+ was_in_list_of(Layer, Rest_Id, Cell_Id, Origin),
+        Next_Origin = anywhere
+    ),
+    (   id_triple(Layer, Cell_Id, First_Id, Member_Id)
+    ;   once(id_triple(Layer, Cell_Id, Rest_Id, Next_Id)),
+        next_in_acyclic_list(Next_Id, Seen, Next_Seen),
+        arrived_member(Check, Ids, Next_Id, Next_Origin, Next_Seen, Member_Id)
+    ).
+
+% The links that the commit removes lead back from the cell to Origin.
+was_in_list_of(Layer, Rest_Id, Cell_Id, Origin) :-
+    once(was_in_list_of(Layer, Rest_Id, Cell_Id, Origin, seen(Cell_Id, 1, 1))).
+
+was_in_list_of(Layer, Rest_Id, Cell_Id, Origin, Seen) :-
+    id_triple_removal(Layer, Before_Id, Predicate_Id, Cell_Id),
+    (   Origin = holder(Before_Id, Predicate_Id)
+    ->  true
+    ;   Predicate_Id =:= Rest_Id,
+        next_in_acyclic_list(Before_Id, Seen, Next_Seen),
+        was_in_list_of(Layer, Rest_Id, Before_Id, Origin, Next_Seen)
     ).
 
 /*
- * list_member_to_check(+Layer, +Cell, +Arrival, -Member) is nondet.
+ * holders_of_cells(+Check, +Cells, -Holders) is det.
  *
- * Arrival is added when the link to Cell is, so that every member from Cell on
- * has come to the property. It is kept when only added members have.
+ * Holders are the links from outside to the lists that Cells are in. Each cell is
+ * seen once, so many changes in one long list stay in proportion to the list.
  */
-list_member_to_check(Layer, Cell, Arrival, Member) :-
-    list_member_to_check(Layer, Cell, Arrival, seen(Cell, 1, 1), Member).
+holders_of_cells(check(_, Layer, _, _), Cells, Holders) :-
+    findall(holder(Subject_Id, Predicate_Id, Head_Id),
+            '$changes':list_link(Layer, Cells, Subject_Id, Predicate_Id, Head_Id),
+            Holders).
 
-list_member_to_check(Layer, Cell, Arrival, _Seen, Member) :-
-    rdf_first(Rdf_First),
-    (   Arrival = added
-    ->  triple(Layer, Cell, Rdf_First, Member)
-    ;   triple_addition(Layer, Cell, Rdf_First, Member)
-    ),
-    is_unproven(Member).
-list_member_to_check(Layer, Cell, Arrival, Seen, Member) :-
-    rdf_rest(Rdf_Rest),
-    once(triple(Layer, Cell, Rdf_Rest, node(Next))),
-    next_in_acyclic_list(Next, Seen, Next_Seen),
-    (   Arrival = kept,
-        \+ triple_addition(Layer, Cell, Rdf_Rest, node(Next))
-    ->  Next_Arrival = kept
-    ;   Next_Arrival = added
-    ),
-    list_member_to_check(Layer, Next, Next_Arrival, Next_Seen, Member).
+cell_of_list(check(_, Layer, _, _), List_Id, Cell_Id) :-
+    cell_predicate_ids(Layer, _, Rest_Id),
+    cell_of_list(Layer, Rest_Id, List_Id, seen(List_Id, 1, 1), Cell_Id).
+
+cell_of_list(_Layer, _Rest_Id, Cell_Id, _Seen, Cell_Id).
+cell_of_list(Layer, Rest_Id, Before_Id, Seen, Cell_Id) :-
+    once(id_triple(Layer, Before_Id, Rest_Id, Next_Id)),
+    next_in_acyclic_list(Next_Id, Seen, Next_Seen),
+    cell_of_list(Layer, Rest_Id, Next_Id, Next_Seen, Cell_Id).
 
 % Fails when the list comes back to a cell: it keeps one cell to compare with,
 % and moves it on after twice as many steps each time.
@@ -2434,21 +2647,36 @@ test(a_link_to_no_document_keeps_its_own_witness,
     refused_holder(Desc, one, "Right/none", Witness),
     get_dict('@type', Witness, Refused).
 
-list_cells(Layer, Cells) :-
-    rdf_first(Rdf_First),
-    findall(Cell, triple(Layer, Cell, Rdf_First, _), Cells).
-
-test(every_cell_of_a_long_list_leads_to_its_one_head,
+test(every_cell_of_a_long_list_leads_to_its_one_holder,
      [setup(with_reference_check_store(Desc, State)),
       cleanup(teardown_temp_store(State))]) :-
     findall("Right/r", between(1, 3000, _), Members),
     holder(Desc, "Holder/x", list, Members),
     open_descriptor(Desc, Transaction),
-    instance_layer(Transaction, Layer),
-    list_cells(Layer, Cells),
+    link_check(Transaction, Check),
+    Check = check(_, Layer, _, _),
+    cell_predicate_ids(Layer, First_Id, _),
+    findall(Cell, id_triple(Layer, Cell, First_Id, _), Cells),
     assertion(length(Cells, 3000)),
-    heads_of_cells(Cells, Layer, Heads),
-    assertion(Heads = [_]).
+    holders_of_cells(Check, Cells, Holders),
+    assertion(Holders = [holder(_, _, _)]).
+
+test(the_check_of_a_changed_cell_does_not_grow_with_its_list,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State))]) :-
+    findall("Right/r", between(1, 3000, _), Rights),
+    append(Rights, ["Below/b"], Members),
+    holder(Desc, "Holder/x", list, Members),
+    with_test_transaction(
+        Desc, C,
+        ask(C, ( t(Cell, rdf:first, 'Below/b'),
+                 delete(Cell, rdf:first, 'Below/b'),
+                 insert(Cell, rdf:first, 'Lower/l') ))),
+    open_descriptor(Desc, Transaction),
+    statistics(inferences, Before),
+    \+ refute_added_member(Transaction, _),
+    statistics(inferences, After),
+    assertion(After - Before < 3000).
 
 test(a_list_that_comes_back_to_itself_ends) :-
     Seen = seen(a, 1, 1),

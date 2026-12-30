@@ -20,6 +20,7 @@
               is_key/1,
               is_documentation/1,
               refute_class/3,
+              refute_simple_class/3,
               class_predicate_type/4,
               schema_class_predicate_type/4,
               class_predicate_conjunctive_type/4,

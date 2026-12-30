@@ -9,6 +9,7 @@ use terminusdb_store_prolog::terminus_store::store::sync::SyncStoreLayer;
 
 use crate::{
     consts::{RdfIds, SysIds, RDF_TYPE, SYS_JSON_DOCUMENT},
+    list_links::known_heads,
     schema::SchemaQueryContext,
     terminus_store::Layer,
     types::{transaction_instance_layer, transaction_schema_layer},
@@ -131,13 +132,14 @@ pub fn changed_document_ids(
     // to find the enclosing document and report it as Changed.
     // Deletions are skipped: the parent's link-removal triple guarantees
     // the parent already appears in `changes` with its own entry.
+    let heads = known_heads(instance);
     for id in nondoc_ids {
         if visited.contains(&id) {
             continue;
         }
         visited.insert(id);
 
-        let mut current = id;
+        let mut current = heads.get(&id).copied().unwrap_or(id);
         while let Some(parent_triple) = instance.triples_o(current).next() {
             let parent_id = parent_triple.subject;
             if current != id && visited.contains(&parent_id) {
