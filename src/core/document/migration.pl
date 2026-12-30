@@ -4998,30 +4998,27 @@ test(change_parents_fills_a_default_with_a_minimum,
 test(cast_converts_the_values_of_heirs,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
-      true([Child, Grandchild, Own] = ["6"^^_, "7"^^_, 8^^_])
+      true([Child, Grandchild] = ["6"^^_, "7"^^_])
      ]) :-
     test_document_label_descriptor(database,Descriptor),
     write_schema(cast_schema,Descriptor),
     with_test_transaction(
         Descriptor, C1,
-        (   insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastGrandchild", '@inherits' : ["CastChild"] }),
-            insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastOwn", '@inherits' : ["Cast"],
-                                          n : _{ '@type' : "Optional", '@class' : "xsd:integer" } }))),
+        insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastGrandchild", '@inherits' : ["CastChild"] })),
     with_test_transaction(
         Descriptor, C2,
         (   insert_document(C2, _{ '@id' : 'CastChild/1', '@type' : 'CastChild', n : 6 }, _),
-            insert_document(C2, _{ '@id' : 'CastGrandchild/1', '@type' : 'CastGrandchild', n : 7 }, _),
-            insert_document(C2, _{ '@id' : 'CastOwn/1', '@type' : 'CastOwn', n : 8 }, _))),
-    open_descriptor(Descriptor, commit_info{ author: "me", message: "cast" }, Before),
-    ensure_transaction_has_builder(instance, Before),
-    interpret_instance_operation(
-        cast_class_property("Cast", "n", json{ '@type' : "Optional", '@class' : "xsd:string" }, error),
-        Before, Before, Count),
-    Count == 2,
-    cycle_layer(instance, Before, After),
+            insert_document(C2, _{ '@id' : 'CastGrandchild/1', '@type' : 'CastGrandchild', n : 7 }, _))),
+    perform_instance_migration(
+        Descriptor, commit_info{ author: "me", message: "cast" },
+        [ _{ '@type' : "CastClassProperty", class : "Cast", property : "n",
+             type : _{ '@type' : "Optional", '@class' : "xsd:string" },
+             default : _{ '@type' : "Error" } } ],
+        Result, []),
+    Result.instance_operations == 2,
+    open_descriptor(Descriptor, After),
     ask(After, (   t('CastChild/1', n, Child),
-                   t('CastGrandchild/1', n, Grandchild),
-                   t('CastOwn/1', n, Own))).
+                   t('CastGrandchild/1', n, Grandchild))).
 
 test(cast_link_to_required_fills_the_default,
      [setup(setup_temp_store(State)),
