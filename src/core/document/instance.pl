@@ -1295,12 +1295,16 @@ node_name(Layer, Id, Name) :-
  * Kind is the number of the class of a node, or node(Id) for a node without a
  * class. The class of a node is not proven when a document is read. Every other
  * value is proven then, and has no kind here.
+ *
+ * What the id names is asked first, and the class only of a node: the store is
+ * slow to look up the id of a literal as a subject.
  */
 kind_of_value(check(_, Layer, Type_Id, _), Id, Kind) :-
+    object_id(Layer, Object, Id),
+    Object = node(_),
     (   id_triple(Layer, Id, Type_Id, Class_Id)
     ->  Kind = Class_Id
-    ;   object_id(Layer, Object, node(_)),
-        Kind = node(Id)
+    ;   Kind = node(Id)
     ).
 
 % Fails also for a value that fits but needs a look at its name.
