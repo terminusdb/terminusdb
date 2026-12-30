@@ -145,6 +145,9 @@ COPY --from=pack_installer /usr/share/swi-prolog/pack/tus /usr/share/swi-prolog/
 WORKDIR /app/terminusdb
 RUN mkdir -p storage \
     && chown -R 1000:1000 storage
+# The folder that users mount. `docker exec` commands need it too, so it is
+# set here and not in init_docker.sh.
+ENV TERMINUSDB_STORE=/app/terminusdb/storage
 ENV TERMINUSDB_PLUGINS_PATH=${TERMINUSDB_PLUGINS_PATH:-/plugins}
 ENV TERMINUSDB_LISTEN_ADDRESS=0.0.0.0
 ENV TERMINUSDB_BUILTIN_PLUGINS_PATH=${TERMINUSDB_BUILTIN_PLUGINS_PATH:-/builtin_plugins}
