@@ -30,6 +30,7 @@
               delete_subdocument/3,
               insert_document/3,
               insert_document/4,
+              rdf_list_list/3,
               insert_document/7,
               insert_document/8,
               insert_document_merge/9,

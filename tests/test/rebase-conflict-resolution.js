@@ -303,5 +303,86 @@ describe('rebase-conflict-resolution', function () {
       expect(await read('other')).to.deep.equal(await read('main'))
       expect((await read('other', { ...inSchema, id: 'Kind', as_list: false }))['@value']).to.deep.equal(['a', 'b', 'c'])
     })
+
+    describe('that changes a part of the schema that the other branch changed too', function () {
+      const keyed = (type) => ({ ...Item, '@key': { '@type': type } })
+      const typed = (type) => ({ ...Item, note: { '@type': 'Optional', '@class': type } })
+      const told = (cls, comment) => ({ ...cls, '@documentation': { '@comment': comment } })
+      const tagged = (value) => ({ ...Item, '@metadata': { tag: value } })
+      const Choice = (...names) => ({
+        '@type': 'Class', '@id': 'Choice', '@oneOf': [Object.fromEntries(names.map((name) => [name, 'xsd:string']))],
+      })
+      const context = (more) => async (branch) => {
+        const [now] = await read(branch, inSchema)
+        await write('put', branch, { ...now, ...more }, inSchema)
+      }
+      const put = (cls) => (branch) => write('put', branch, cls, inSchema)
+
+      beforeEach(async function () {
+        await write('post', 'main', Choice('i', 'j'), inSchema)
+        expect((await onto()).status).to.equal(200)
+      })
+
+      const conflicts = {
+        'the values of an enum': [put(Kind('a', 'b', 'c')), put(Kind('a', 'b', 'd')), 'Kind', '@value'],
+        'the kind of a key': [put(keyed('Random')), put(keyed('ValueHash')), 'Item', '@key'],
+        'the type of a property': [put(typed('xsd:integer')), put(typed('xsd:decimal')), 'Item', 'terminusdb:///schema#note'],
+        'the documentation of a class': [put(told(Item, 'other')), put(told(Item, 'main')), 'Item', '@comment'],
+        'the documentation of an enum': [put(told(Kind('a', 'b'), 'other')), put(told(Kind('a', 'b'), 'main')), 'Kind', '@comment'],
+        'the metadata of a class': [put(tagged(1)), put(tagged(2)), 'Item', '@metadata'],
+        'one group of choices': [put(Choice('i', 'j', 'k')), put(Choice('i', 'j', 'l')), 'Choice', '@oneOf'],
+        'the base of the context': [context({ '@base': 'http://other/' }), context({ '@base': 'http://main/' }), 'context', '@base'],
+        'a prefix of the context': [context({ ex: 'http://other/' }), context({ ex: 'http://main/' }), 'context', 'ex'],
+      }
+      for (const [name, [other, main, cls, property]] of Object.entries(conflicts)) {
+        it(`is refused for ${name}`, async function () {
+          await other('other')
+          await main('main')
+          const before = await read('other', inSchema)
+          const r = await onto()
+          expect(r.status, r.text).to.equal(400)
+          const iri = cls === 'context' ? 'terminusdb://context' : `terminusdb:///schema#${cls}`
+          expect(r.body['api:error']['api:witness']).to.deep.include({
+            '@type': 'schema_changed_by_both_branches', class: iri, property,
+          })
+          expect(r.body['api:message']).to.contain(`both branches changed ${property} of ${iri}`)
+          expect(await read('other', inSchema)).to.deep.equal(before)
+        })
+      }
+
+      const agreements = {
+        'the same values of an enum': [put(Kind('a', 'b', 'c')), put(Kind('a', 'b', 'c')), 'Kind', Kind('a', 'b', 'c')],
+        'a property each': [
+          put({ ...Item, x: 'Spare' }), put({ ...Item, note: undefined }), 'Item', { ...Item, note: undefined, x: 'Spare' },
+        ],
+        'a parent each': [
+          put({ ...Item, '@inherits': ['Spare'] }), put({ ...Item, '@inherits': ['Choice'] }), 'Item',
+          { ...Item, '@inherits': ['Choice', 'Spare'] },
+        ],
+      }
+      for (const [name, [other, main, id, expected]] of Object.entries(agreements)) {
+        it(`is taken for ${name}`, async function () {
+          await write('delete', 'main', ['Item/0'])
+          await write('delete', 'main', ['Item/1'])
+          expect((await onto()).status).to.equal(200)
+          await other('other')
+          await main('main')
+          const r = await onto()
+          expect(r.status, r.text).to.equal(200)
+          const got = await read('other', { ...inSchema, id, as_list: false })
+          if (got['@inherits']) got['@inherits'].sort()
+          expect(got).to.deep.equal(JSON.parse(JSON.stringify(expected)))
+        })
+      }
+
+      it('is taken after a choice in two groups by hand', async function () {
+        const groups = [{ i: 'xsd:string', j: 'xsd:string' }, { i: 'xsd:string', k: 'xsd:string' }]
+        await put({ ...Choice('i', 'j'), '@oneOf': groups })('other')
+        await write('post', 'main', item('3'))
+        const r = await onto()
+        expect(r.status, r.text).to.equal(200)
+        expect((await read('other', { ...inSchema, id: 'Choice', as_list: false }))['@oneOf']).to.have.deep.members(groups)
+      })
+    })
   })
 })

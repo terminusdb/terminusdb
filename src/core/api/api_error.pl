@@ -1186,7 +1186,10 @@ api_error_jsonld_(rebase,error(rebase_commit_application_failed(fixup_on_valid_c
              'api:message' : Msg
             }.
 api_error_jsonld_(rebase,error(rebase_commit_application_failed(schema_validation_error(Their_Commit_Id, Fixup_Witnesses),_Commits),_), JSON) :-
-    format(string(Msg), "Rebase failed on commit ~q due to schema validation errors", [Their_Commit_Id]),
+    (   Fixup_Witnesses = [Witness|_],
+        get_dict('@type', Witness, schema_changed_by_both_branches)
+    ->  format(string(Msg), "Rebase failed on commit ~q: both branches changed ~w of ~w in the schema. Make a branch from the one to rebase onto, and make the changes of this branch there.", [Their_Commit_Id, Witness.property, Witness.class])
+    ;   format(string(Msg), "Rebase failed on commit ~q due to schema validation errors", [Their_Commit_Id])),
     JSON = _{'@type' : 'api:RebaseErrorResponse',
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:RebaseSchemaValidationError',

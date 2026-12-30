@@ -39,6 +39,7 @@
                   get_document/3,
                   insert_document/3,
                   insert_document/4,
+                  rdf_list_list/3,
                   replace_document/2,
                   replace_document/5
               ]).
@@ -109,6 +110,84 @@ has_layer_of_parent(Repo_Context, Commit_Uri, Type) :-
     layer_uri_for_commit(Repo_Context, Parent_Uri, Type, Layer_Uri),
     !.
 
+% schema_conflicts(+Repo_Context, +Commit_Id, +Transaction, +Validation_Object, -Witnesses) is det.
+%
+% The replay of a schema change writes triples, so when both branches changed
+% the same part of a class, a value of each branch stays, and a reader takes
+% one of them. Witnesses names those parts. Commit_Id is the commit before its
+% replay: values that stand together in its schema are no conflict.
+schema_conflicts(Repo_Context, Commit_Id, Transaction, Validation_Object, Witnesses) :-
+    (   member(Graph, Validation_Object.schema_objects),
+        Graph.changed == true
+    ->  commit_query_context(Repo_Context, Commit_Id, Before_Replay, _),
+        database_schema(Before_Replay, Schema_Before),
+        database_schema(Transaction, Schema),
+        findall(Witness, schema_conflict(Schema, Schema_Before, Witness), Found),
+        sort(Found, Witnesses)
+    ;   Witnesses = []).
+
+schema_conflict(Schema, Schema_Before, Witness) :-
+    xrdf_added(Schema, Node, Property, New),
+    xrdf(Schema, Node, Property, Old),
+    Old \== New,
+    \+ xrdf(Schema_Before, Node, Property, Old),
+    values_conflict(Property, Schema, New, Old, Property_Name),
+    schema_node_owner(Schema, Node, Class),
+    Witness = witness{ '@type' : schema_changed_by_both_branches,
+                       class : Class,
+                       property : Property_Name }.
+
+% These properties can have several values, which conflict when they are about
+% the same thing.
+values_conflict(Property, Schema, New, Old, Name) :-
+    member(Local, [inherits, documentation, oneOf, prefix_pair]),
+    global_prefix_expand(sys:Local, Property),
+    !,
+    several_values_conflict(Local, Schema, New, Old, Name).
+values_conflict(Property, Schema, New, Old, Name) :-
+    \+ same_list(Schema, New, Old),
+    schema_property_name(Property, Name).
+
+several_values_conflict(oneOf, Schema, New, Old, '@oneOf') :-
+    global_prefix_expand(rdf:type, Type),
+    xrdf(Schema, New, Choice, _),
+    Choice \== Type,
+    xrdf(Schema, Old, Choice, _),
+    !.
+several_values_conflict(prefix_pair, Schema, New, Old, Name) :-
+    xrdf(Schema, New, sys:prefix, Prefix),
+    xrdf(Schema, Old, sys:prefix, Prefix),
+    Prefix = Name^^_.
+
+% A class that is written again has a new list for each list in it, so two lists
+% with the same members say the same.
+same_list(Schema, New, Old) :-
+    atom(New),
+    atom(Old),
+    rdf_list_list(Schema, New, Members),
+    rdf_list_list(Schema, Old, Members),
+    !.
+
+schema_property_name(Property, Name) :-
+    global_prefix_expand(sys:'', Sys),
+    atom_concat(Sys, Local, Property),
+    !,
+    atom_concat('@', Local, Name).
+schema_property_name(Property, '@type') :-
+    global_prefix_expand(rdf:type, Property),
+    !.
+schema_property_name(Property, Property).
+
+% The key, the documentation and the metadata of a class have nodes of their own.
+schema_node_owner(Schema, Node, Owner) :-
+    (   xrdf(Schema, Node, rdf:type, Type),
+        member(Name, ['Class', 'TaggedUnion', 'Enum', 'Foreign', 'Context']),
+        global_prefix_expand(sys:Name, Type)
+    ->  Owner = Node
+    ;   xrdf(Schema, Parent, _, Node)
+    ->  schema_node_owner(Schema, Parent, Owner)
+    ;   Owner = Node).
+
 apply_commit_chain(Our_Repo_Context, _Their_Repo_Context, Us_Commit_Uri, _Author, _Auth_Object, _Resolution, [], [], Us_Commit_Uri, Our_Repo_Context, []) :-
     !,
     true.
@@ -145,7 +224,11 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
                            Our_Commit_Validation_Object),
 
     % validate the branch context
-    validate_validation_objects([Our_Commit_Validation_Object], Witnesses),
+    schema_conflicts(Our_Repo_Context, Their_Commit_Id, Our_Commit_Transaction,
+                     Our_Commit_Validation_Object, Conflicts),
+    (   Conflicts = []
+    ->  validate_validation_objects([Our_Commit_Validation_Object], Witnesses)
+    ;   Witnesses = Conflicts),
 
     % if it validates, yay! continue to the next commit (see below)
 
