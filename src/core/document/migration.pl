@@ -2164,39 +2164,26 @@ create_class_property_default_operation(Class, Property, Type, Default, After, C
                 (   isa(X, Class),
                     insert(X, Property, Default_Id))),
             Count)
-    ;   is_dict(Type),
-        get_dict('@type', Type, Family),
-        memberchk(Family, ["Set", "Optional", "Cardinality"])
-    ->  get_dict('@class', Type, Value_Type),
-        default_prefixes(Prefixes),
-        prefix_expand_schema(Value_Type, Prefixes, Value_Type_Atom),
-        (   Family = "Optional"
-        ->  Default_Values = [Default^^Value_Type_Atom]
-        ;   is_list(Default)
-        ->  maplist({Value_Type_Atom}/[D, D^^Value_Type_Atom]>>true, Default, Default_Values)
-        ;   fitting_default(After, Type, Default, Default_Values)
-        ->  true
-        ;   Default_Values = []
+    ;   extract_simple_type(Type, Simple_Type)
+    ->  (   is_list(Default),
+            is_dict(Type),
+            \+ type_bounds(Type, _, 1)
+        ->  Defaults = Default
+        ;   Defaults = [Default]
         ),
+        database_and_default_prefixes(After, Prefixes),
+        prefix_expand_schema(Simple_Type, Prefixes, Value_Type),
         count_solutions(
             (   ask(After,
                     isa(X, Class)),
                 forall(
-                    member(V, Default_Values),
-                    ask(After,
-                        insert(X, Property, V))
-                )
+                    member(D, Defaults),
+                    (   given_default(After, Prefixes, Value_Type, D, Value),
+                        ask(After,
+                            insert(X, Property, Value))))
             ),
             Count
         )
-    ;   text(Type)
-    ->  default_prefixes(Prefixes),
-        prefix_expand_schema(Type, Prefixes, Value_Type_Atom),
-        count_solutions(
-            ask(After,
-                (   isa(X, Class),
-                    insert(X, Property, Default^^Value_Type_Atom))),
-            Count)
     ;   throw(
             error(
                 not_irrefutable_property_creation(Class,Property,Type)))
@@ -2222,6 +2209,10 @@ fitting_default(After, Type, Default, Values) :-
     database_and_default_prefixes(After, Prefixes),
     prefix_expand_schema(Class, Prefixes, Class_Ex),
     maplist(default_value(After, Prefixes, Class_Ex), Defaults, Values).
+
+given_default(After, Prefixes, Class, Default, Value) :-
+    do_or_die(default_value(After, Prefixes, Class, Default, Value),
+              error(domain_error(Class, Default), _)).
 
 default_value(After, Prefixes, Class, Default, Value) :-
     (   is_base_type(Class)
@@ -2554,7 +2545,7 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                                 enum_from_string_literal(After, Simple_Type_Ex, V, Cast)
                             ->  true
                             ;   member(Default_or_Error, [default(Default), value(Default)])
-                            ->  Cast = Default^^Simple_Type_Ex
+                            ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                             ;   Value = _^^Old_Type,
                                 throw(error(bad_cast_in_schema_migration(Class,Property,Old_Type,New_Type), _))
                             )
@@ -2568,11 +2559,11 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                                 cast_node_value(Before, After, Class_Ex, Property_Ex, Value_Ex, Simple_Type_Ex, Cast)
                             ->  true
                             ;   member(Default_or_Error, [default(Default), value(Default)])
-                            ->  Cast = Default^^Simple_Type_Ex
+                            ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                             ;   throw(error(bad_cast_in_schema_migration(Class,Property,node,New_Type), _))
                             )
                         ;   member(Default_or_Error, [default(Default), value(Default)])
-                        ->  Cast = Default^^Simple_Type_Ex
+                        ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                         ;   throw(error(bad_cast_in_schema_migration(Class,Property,node,New_Type), _))
                         ),
                         ask(After,
@@ -4819,11 +4810,11 @@ test(create_property_with_a_minimum_and_one_default,
 test(create_property_with_a_default_that_cannot_reach_the_minimum,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
-      true(Values == none)
+      error(schema_check_failure([_]), _)
      ]) :-
     create_class_property_without_value(
         _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 2},
-        some("d"), Values).
+        some("d"), _Values).
 
 cast_schema('
 { "@base": "terminusdb:///data/",
@@ -4890,6 +4881,62 @@ test(cast_leaves_a_document_without_a_value_as_it_is,
      ]) :-
     Values = [_, _, _],
     apply(cast_property("n", Type, Default), Values).
+
+test(create_required_property_with_a_default_of_any_type,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Type-Default-Expected,
+                    ["xsd:date"-"2020-01-01"-"2020-01-01",
+                     "xsd:decimal"-2-2,
+                     "xsd:boolean"-true-true,
+                     "Colour"-"green"-green,
+                     "Other"-"Other/x"-'Other/x',
+                     _{'@type' : "Optional", '@class' : "xsd:date"}-"2020-01-01"-"2020-01-01"])),
+      true(Value =@= Expected)
+     ]) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        (   insert_document(C1, _{ '@type' : 'Other', n : "x" }, _),
+            insert_document(C1, _{ '@id' : 'CastChild/1', '@type' : 'CastChild' }, _))),
+    Ops = [_{'@type' : "CreateClassProperty", class : "Cast", property : "some", type : Type, default : Default }],
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []),
+    get_document(Descriptor, 'CastChild/1', Document),
+    get_dict(some, Document, Value).
+
+test(create_required_property_with_a_default_of_another_type,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Type-Default, ["xsd:date"-"no date", "Colour"-"pink", "Other"-"Other/none"])),
+      error(domain_error(_, Default), _)
+     ]) :-
+    create_schema_and_cast_document(Descriptor),
+    Ops = [_{'@type' : "CreateClassProperty", class : "Cast", property : "some", type : Type, default : Default }],
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []).
+
+create_schema_and_cast_document(Descriptor) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        insert_document(C1, _{ '@id' : 'Cast/1', '@type' : 'Cast', n : 5 }, _)).
+
+test(change_parents_fills_a_default_with_a_minimum,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Default, ["d", ["d"]])),
+      true(Values == ["d"])
+     ]) :-
+    create_schema_and_cast_document(Descriptor),
+    with_test_transaction(
+        Descriptor, C2,
+        insert_schema_document(C2, _{ '@type' : "Class", '@id' : "Some",
+                                      some : _{ '@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1 } })),
+    migration_list_to_ast_list(Ops, [change_parents("Cast", ["Some"], [property_default("some", Default)])]),
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []),
+    get_document(Descriptor, 'Cast/1', Document),
+    get_dict(some, Document, Values).
 
 test(cast_converts_the_values_of_heirs,
      [setup(setup_temp_store(State)),
