@@ -19,7 +19,7 @@ on:
 jobs:
   arm64_build:
     name: Build
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-26.04-arm
 
     steps:
       - name: Checkout repository      
@@ -80,4 +80,4 @@ jobs:
       test_ref: ${{ github.sha }}
       image_artifact: terminusdb-server-snapshot-arm64
       image_platform: linux/arm64
-      runner: ubuntu-22.04-arm
+      runner: ubuntu-26.04-arm

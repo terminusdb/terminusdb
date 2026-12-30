@@ -40,7 +40,7 @@ jobs:
 
   publish_arm64:
     needs: build_arm64
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-26.04-arm
 
     steps:
       - name: Checkout repository      
