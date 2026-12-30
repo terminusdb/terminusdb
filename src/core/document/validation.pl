@@ -5,8 +5,7 @@
 :- use_module(core(util), [exists/2]).
 :- use_module(core(transaction)).
 :- use_module(core(query)).
-:- use_module(core(document/migration), [operations_are_weakening/1, schema_change_concerns/2]).
-:- use_module(core(document/migration_dict), [migration_list_to_ast_list/2]).
+:- use_module(core(document/migration), [schema_change_concerns/2]).
 :- use_module(config(terminus_config), [ignore_ref_and_repo_schema/0]).
 
 :- use_module(instance).
@@ -36,22 +35,14 @@ needs_schema_validation(Validation_Object) :-
  */
 needs_schema_instance_validation(Validation_Object, Concerns) :-
     schema_change_meets_instances(Validation_Object),
-    \+ is_migration(Validation_Object),
+    \+ get_dict(inside_migration, Validation_Object, true),
     schema_change_concerns(Validation_Object, Concerns),
     Concerns \= [].
 
-needs_migration_validation(Validation_Object) :-
-    is_migration(Validation_Object),
+needs_migration_validation(Validation_Object, Concerns) :-
+    get_dict(inside_migration, Validation_Object, true),
     schema_change_meets_instances(Validation_Object),
-    \+ migration_is_weakening(Validation_Object).
-
-% A rebase replays the triples of a migration, not its operations.
-is_migration(Validation_Object) :-
-    (   get_dict(inside_migration, Validation_Object, true)
-    ->  true
-    ;   get_dict(replayed_migration, Validation_Object, Operations),
-        \+ all_weakening(Operations)
-    ).
+    schema_change_concerns(Validation_Object, Concerns).
 
 schema_change_meets_instances(Validation_Object) :-
     validation_object{
@@ -68,27 +59,6 @@ schema_change_meets_instances(Validation_Object) :-
            % that we don't need to check
            get_dict(migration, CI, _Migration)
        ).
-
-/*
- * migration_is_weakening(+Validation_Object) is semidet.
- *
- * True when the validation object has a migration whose operations
- * are all weakening. Weakening operations (such as
- * replace_class_metadata and replace_class_documentation) have no
- * impact on existing instances, so instance validation can be
- * safely skipped.
- */
-migration_is_weakening(Validation_Object) :-
-    get_dict(commit_info, Validation_Object, CI),
-    ground(CI),
-    get_dict(migration, CI, Migration_Atom),
-    atom_json_dict(Migration_Atom, Operations, [default_tag(json)]),
-    all_weakening(Operations).
-
-all_weakening(Operations) :-
-    is_list(Operations),
-    migration_list_to_ast_list(Operations, Ast_Operations),
-    operations_are_weakening(Ast_Operations).
 
 /*
  * needs_local_instance_validation(Validation_Object) is det.
@@ -149,9 +119,9 @@ refute(Validation_Object, Witness) :-
     % Do not proceed if we have a broken schema
     !.
 refute(Validation_Object, Witness) :-
-    needs_migration_validation(Validation_Object),
+    needs_migration_validation(Validation_Object, Concerns),
     !,
-    refute_migrated_instances(Validation_Object, Witness).
+    refute_migration(Validation_Object, Concerns, Witness).
 refute(Validation_Object, Witness) :-
     needs_schema_instance_validation(Validation_Object, Concerns),
     !,

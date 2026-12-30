@@ -433,9 +433,8 @@ root_label_name(Descriptor, Composite) :-
 
 run_transactions(Transactions, All_Witnesses, Meta_Data, Options) :-
     transaction_objects_to_validation_objects(Transactions, Validations),
-    (   option(inside_migration(true), Options)
-    ->  maplist([V, V0]>>put_dict(_{inside_migration:true}, V, V0),
-                Validations, Validations0),
+    (   option(inside_migration(Concerns), Options)
+    ->  migration_validation_objects(Concerns, Validations, Validations0),
         Inference_Metadata=_{}
     ;   infer_migrations_for_commit(Validations,Validations0,Inference_Metadata,Options)
     ),

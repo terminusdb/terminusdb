@@ -4112,11 +4112,32 @@ paths:
                 type: object
                 example: {"@type":"api:MigrationResponse","api:status":"api:success"}
         400:
-          description: Bad Request
+          description: |
+            The migration was refused and nothing was changed.
+
+            A migration first converts the documents and fills in the defaults. When documents still do not fit the new schema, `api:error` has the type `api:MigrationLeavesInvalidDocuments`. It says how many documents need updating, and for each class and property what is wrong, with at most ten documents as examples. A dry run gives the same answer.
+
+            `api:reason` is one of `no_value`, `too_few_values`, `too_many_values`, `wrong_type`, `missing_document` (a link to a document that the migration deletes), `no_choice`, `too_many_choices`, `not_in_schema` and `abstract_class`. For a group of choices, `api:choices` takes the place of `api:property`.
           content:
             application/json:
               schema:
                 type: object
+              examples:
+                documentsNeedUpdating:
+                  summary: Documents without a value for a property that becomes required
+                  value:
+                    "@type": "api:MigrationErrorResponse"
+                    "api:status": "api:failure"
+                    "api:message": "2 documents need updating before this migration can run, and nothing was changed. 2 documents of class Person: no value for the property age. Give a default that fits the type, or update the documents first."
+                    "api:error":
+                      "@type": "api:MigrationLeavesInvalidDocuments"
+                      "api:document_count": 2
+                      "api:invalid_documents":
+                        - "api:class": "Person"
+                          "api:property": "age"
+                          "api:reason": "no_value"
+                          "api:document_count": 2
+                          "api:examples": ["Person/jane", "Person/joe"]
         401:
           $ref: '#/components/responses/IncorrectAuthenticationError'
         403:

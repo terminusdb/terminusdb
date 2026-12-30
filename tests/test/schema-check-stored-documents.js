@@ -297,15 +297,20 @@ describe('schema-check-stored-documents', function () {
     default: value === undefined ? { '@type': 'Error' } : { '@type': 'Default', value },
   })
   const stored = async (id) => (await document.get(agent, { query: { id } })).body
+  // While the schema has this triple, the server checks no document.
+  const unchecked = async (write) => {
+    const mode = addSchemaTriple('terminusdb://data/Schema', 'rdf:type', 'rdf:nil')
+    await woql.post(agent, mode)
+    await write()
+    await woql.post(agent, { ...mode, '@type': 'DeleteTriple' })
+  }
   const atLeastOne = (cls) => ({ '@type': 'Cardinality', '@class': cls, '@min_cardinality': 1 })
   const Sized = { ...Plain, size: optional('xsd:integer'), remark: optional('xsd:string') }
 
   describe('with a stored document that does not fit', function () {
-    // A migration without a default leaves Plain/plain without a size.
     beforeEach(async function () {
       await document.replace(agent, { schema: Sized })
-      const r = await migrate([cast('Plain', 'size', 'xsd:integer')])
-      expect(r.status, r.text).to.equal(200)
+      await unchecked(() => document.replace(agent, { schema: { ...Sized, size: 'xsd:integer' } }))
       expect(await stored('Plain/plain')).to.not.have.property('size')
       await insertOther('new')
     })
@@ -428,26 +433,16 @@ describe('schema-check-stored-documents', function () {
       expect(await stored('Plain/plain')).to.not.have.property('size')
     })
 
-    it('leaves a document without the value when a cast has no default', async function () {
-      await accepts([cast('Plain', 'size', 'xsd:integer')])
-      expect(await stored('Plain/plain')).to.not.have.property('size')
-    })
-
-    for (const value of [undefined, 'one', ['one']]) {
+    for (const value of ['one', ['one']]) {
       it(`creates a property with a minimum and the default ${JSON.stringify(value)}`, async function () {
         await accepts([{
           '@type': 'CreateClassProperty',
           class: 'Plain',
           property: 'some',
           type: atLeastOne('xsd:string'),
-          ...(value === undefined ? {} : { default: value }),
+          default: value,
         }])
-        const plain = await stored('Plain/plain')
-        if (value === undefined) {
-          expect(plain).to.not.have.property('some')
-        } else {
-          expect(plain.some).to.equal('one')
-        }
+        expect((await stored('Plain/plain')).some).to.equal('one')
       })
     }
 
@@ -466,16 +461,202 @@ describe('schema-check-stored-documents', function () {
       expect((await stored('Plain/sized')).size).to.equal('5')
     })
 
-    it('is replayed by a rebase as it was accepted', async function () {
-      const work = `${path}/local/branch/work`
-      await post('branch', { origin: `${path}/local/branch/main` }, work)
-      await accepts([cast('Plain', 'size', 'xsd:integer')])
-      const later = await agent.post(`/api/document/${work}`)
-        .query({ author: 'a', message: 'm' }).send({ '@type': 'Plain', name: 'later' })
-      expect(later.status, later.text).to.equal(200)
-      const r = await agent.post(`/api/rebase/${path}`).send({ author: 'a', rebase_from: work })
-      expect(r.status, r.text).to.equal(200)
-      expect(await stored('Plain/later')).to.not.have.property('size')
+    describe('replayed by a rebase', function () {
+      const work = () => `${path}/local/branch/work`
+      const later = async (instance) => {
+        const r = await agent.post(`/api/document/${work()}`).query({ author: 'a', message: 'm' }).send(instance)
+        expect(r.status, r.text).to.equal(200)
+      }
+      const rebase = () => agent.post(`/api/rebase/${path}`).send({ author: 'a', rebase_from: work() })
+
+      beforeEach(async function () {
+        await post('branch', { origin: `${path}/local/branch/main` }, work())
+        await accepts([cast('Plain', 'size', 'xsd:integer', 9)])
+      })
+
+      it('is accepted when every document fits', async function () {
+        await later({ '@type': 'Plain', name: 'later', size: 7 })
+        const r = await rebase()
+        expect(r.status, r.text).to.equal(200)
+        expect((await stored('Plain/plain')).size).to.equal(9)
+      })
+
+      it('is refused when a document of the branch does not fit', async function () {
+        await later({ '@type': 'Plain', name: 'later' })
+        const r = await rebase()
+        expect(r.status, r.text).to.equal(400)
+        expect(r.body['api:error']['@type']).to.equal('api:RebaseSchemaValidationError')
+        expect(r.body['api:error']['api:witness'][0].instance).to.equal('terminusdb:///data/Plain/later')
+      })
+    })
+  })
+
+  describe('migration that leaves documents that do not fit', function () {
+    const set = (cls) => ({ '@type': 'Set', '@class': cls })
+    const Row = {
+      '@type': 'Class', '@id': 'Row', size: optional('xsd:integer'), tags: set('xsd:string'),
+    }
+    const Heir = { '@type': 'Class', '@id': 'Heir', '@inherits': ['Row'] }
+    const Marked = { '@type': 'Class', '@id': 'Marked', mark: atLeastOne('xsd:string') }
+    const create = (property, type, value) => ({
+      '@type': 'CreateClassProperty', class: 'Row', property, type, ...(value === undefined ? {} : { default: value }),
+    })
+    const atLeastTwo = { ...atLeastOne('xsd:integer'), '@min_cardinality': 2 }
+
+    // The operation, the property, the reason, a document that does not fit, and one that does.
+    const cases = {
+      'a cast to a required type': [cast('Row', 'size', 'xsd:integer'), 'size', 'no_value', {}, { size: 1 }],
+      'a cast to another required type': [cast('Row', 'size', 'xsd:string'), 'size', 'no_value', {}, { size: 1 }],
+      'a cast with a default that does not fit': [
+        cast('Row', 'size', 'xsd:integer', 'many'), 'size', 'no_value', {}, { size: 1 },
+      ],
+      'a cast to a minimum': [cast('Row', 'size', atLeastOne('xsd:integer')), 'size', 'no_value', {}, { size: 1 }],
+      'a cast to a higher minimum': [cast('Row', 'size', atLeastTwo), 'size', 'too_few_values', { size: 1 }],
+      'a cast from Set to Optional': [
+        cast('Row', 'tags', optional('xsd:string')), 'tags', 'too_many_values', { tags: ['a', 'b'] }, { tags: ['a'] },
+      ],
+      'a new property with a minimum': [create('some', atLeastOne('xsd:string')), 'some', 'no_value', {}],
+      'a new property with too few defaults': [
+        create('some', { ...atLeastTwo, '@class': 'xsd:string' }, 'one'), 'some', 'too_few_values', {},
+      ],
+      'a parent with a new minimum': [
+        { '@type': 'ChangeParents', class: 'Row', parents: ['Marked'] }, 'mark', 'no_value', {},
+      ],
+    }
+
+    beforeEach(async function () {
+      await document.insert(agent, { schema: [Row, Heir, Marked] })
+    })
+
+    const attempt = (operations, options = {}) => agent.post(`/api/migration/${path}`)
+      .send({ author: 'a', message: 'm', operations, ...options })
+
+    const refuses = async (operations, expected, count) => {
+      const commit = await head()
+      for (const options of [{ dry_run: true }, {}, { allow_destructive_migration: true }]) {
+        const r = await attempt(operations, options)
+        expect(r.status, r.text).to.equal(400)
+        const error = r.body['api:error']
+        expect(error['@type']).to.equal('api:MigrationLeavesInvalidDocuments')
+        expect(error['api:document_count']).to.equal(count)
+        expect(r.body['api:message']).to.match(new RegExp(`^${count} documents? needs? updating`))
+        expect(error['api:invalid_documents']).to.have.length(expected.length)
+        expected.forEach((fields, index) => {
+          expect(error['api:invalid_documents'][index]).to.deep.include(fields)
+        })
+      }
+      expect(await head()).to.equal(commit)
+    }
+
+    for (const cls of ['Row', 'Heir']) {
+      for (const commitsBack of [1, 3]) {
+        describe(`with documents of ${cls}, ${commitsBack} commits back`, function () {
+          for (const [change, [operation, property, reason, misfit, fit]] of Object.entries(cases)) {
+            for (const count of [0, 1, 25]) {
+              it(`${count === 0 ? 'accepts' : `counts ${count} for`} ${change}`, async function () {
+                const instance = Array.from({ length: count }, (_, i) => ({
+                  '@type': cls, '@id': `${cls}/${i}`, ...misfit,
+                }))
+                if (fit) instance.push({ '@type': cls, '@id': `${cls}/fits`, ...fit })
+                if (instance.length > 0) await document.insert(agent, { instance })
+                for (let i = 1; i < commitsBack; i++) await insertOther(`later${i}`)
+                if (count === 0) {
+                  const r = await attempt([operation])
+                  expect(r.status, r.text).to.equal(200)
+                  return
+                }
+                await refuses([operation], [{
+                  'api:class': cls,
+                  'api:property': property,
+                  'api:reason': reason,
+                  'api:document_count': count,
+                }], count)
+                const r = await attempt([operation], { dry_run: true })
+                const examples = r.body['api:error']['api:invalid_documents'][0]['api:examples']
+                expect(examples).to.have.length(Math.min(count, 10))
+                expect(instance.map((row) => row['@id'])).to.include.members(examples)
+              })
+            }
+          }
+        })
+      }
+    }
+
+    it('names each class', async function () {
+      await document.insert(agent, {
+        instance: [{ '@type': 'Row' }, { '@type': 'Heir' }, { '@type': 'Heir', tags: ['a', 'b'] }],
+      })
+      await refuses([cast('Row', 'size', 'xsd:integer'), cast('Row', 'tags', optional('xsd:string'))], [
+        { 'api:class': 'Heir', 'api:property': 'size', 'api:reason': 'no_value', 'api:document_count': 2 },
+        { 'api:class': 'Heir', 'api:property': 'tags', 'api:reason': 'too_many_values', 'api:document_count': 1 },
+        { 'api:class': 'Row', 'api:property': 'size', 'api:reason': 'no_value', 'api:document_count': 1 },
+      ], 3)
+    })
+
+    it('counts a document of a class that is moved', async function () {
+      await document.insert(agent, { instance: [{ '@type': 'Row' }, { '@type': 'Row', size: 1 }] })
+      await refuses([{ '@type': 'MoveClass', from: 'Row', to: 'Line' }, cast('Line', 'size', 'xsd:integer')], [
+        { 'api:class': 'Line', 'api:property': 'size', 'api:reason': 'no_value', 'api:document_count': 1 },
+      ], 1)
+    })
+
+    it('counts a property that is taken away and made again', async function () {
+      await document.replace(agent, { schema: { ...Row, size: optional('xsd:integer'), name: optional('xsd:string') } })
+      await document.insert(agent, { instance: [{ '@type': 'Row', name: 'a' }, { '@type': 'Row', name: 'b', size: 1 }] })
+      await refuses([
+        { '@type': 'DeleteClassProperty', class: 'Row', property: 'size' },
+        create('size', atLeastOne('xsd:integer')),
+      ], [
+        { 'api:class': 'Row', 'api:property': 'size', 'api:reason': 'no_value', 'api:document_count': 2 },
+      ], 2)
+    })
+
+    describe('and that deletes documents others link to', function () {
+      const Links = {
+        '@type': 'Class',
+        '@id': 'Links',
+        one: optional('Row'),
+        some: atLeastOne('Row'),
+        list: { '@type': 'List', '@class': 'Row' },
+        array: { '@type': 'Array', '@class': 'Row' },
+      }
+
+      beforeEach(async function () {
+        await document.insert(agent, { schema: Links })
+        await document.insert(agent, {
+          instance: [{ '@type': 'Heir', '@id': 'Heir/1' }, { '@type': 'Row', '@id': 'Row/1' }],
+        })
+      })
+
+      for (const [operation, deleted, kept] of [
+        [{ '@type': 'Abstract', class: 'Row' }, 'Row/1', 'Heir/1'],
+        [{ '@type': 'DeleteClass', class: 'Heir' }, 'Heir/1', 'Row/1'],
+      ]) {
+        for (const property of ['some', 'list', 'array']) {
+          it(`refuses ${operation['@type']} with a link in ${property}`, async function () {
+            await document.insert(agent, { instance: { '@type': 'Links', '@id': 'Links/1', some: [kept], [property]: [deleted] } })
+            await insertOther('later')
+            await refuses([operation], [{
+              'api:class': 'Links',
+              'api:property': property,
+              'api:reason': 'missing_document',
+              'api:document_count': 1,
+              'api:examples': ['Links/1'],
+            }], 1)
+          })
+        }
+
+        it(`accepts ${operation['@type']} when only others are needed`, async function () {
+          await document.insert(agent, {
+            instance: { '@type': 'Links', '@id': 'Links/1', one: deleted, some: [kept], list: [kept] },
+          })
+          const r = await attempt([operation])
+          expect(r.status, r.text).to.equal(200)
+          expect(await stored('Links/1')).to.not.have.property('one')
+          const ids = (await document.get(agent, { query: { as_list: true } })).body.map((doc) => doc['@id'])
+          expect(ids).to.include(kept).and.not.include(deleted)
+        })
+      }
     })
   })
 

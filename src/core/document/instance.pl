@@ -1,7 +1,7 @@
 :- module('document/instance', [
               refute_instance/2,
               refute_instance_schema/3,
-              refute_migrated_instances/2,
+              refute_migration/3,
               refute_existing_object_keys/3,
               refute_referential_integrity/2,
               is_instance/3,
@@ -34,6 +34,7 @@
 :- use_module(library(aggregate)).
 :- use_module(library(lists)).
 :- use_module(library(dicts)).
+:- use_module(library(pairs)).
 :- use_module(library(solution_sequences)).
 :- use_module(library(uri), [uri_components/2]).
 
@@ -816,17 +817,150 @@ refute_instance(Validation_Object, Witness) :-
     refute_subject(Schema,Validation_Object,Subject,Witness).
 
 /*
- * refute_migrated_instances(+Validation_Object, -Witness) is nondet.
+ * refute_migration(+Validation_Object, +Concerns, -Witness) is nondet.
  *
- * A migration says itself what happens to the documents, so it answers for
- * the ones which it rewrites and for no other.
+ * A migration has converted the documents by now. The first witness counts the
+ * documents which still do not fit. For Concerns see migration_concerns/4.
  */
-refute_migrated_instances(Validation_Object, Witness) :-
+refute_migration(Validation_Object, Concerns, Witness) :-
+    documents_to_update(Validation_Object, Concerns, Count, Misfits),
+    Count > 0,
+    !,
+    Witness = witness{ '@type': documents_need_updating,
+                       count: Count,
+                       misfits: Misfits }.
+refute_migration(Validation_Object, _Concerns, Witness) :-
+    instances_changed(Validation_Object),
     database_schema(Validation_Object, Schema),
     instance_layer(Validation_Object, Layer),
     subject_changed(Validation_Object, S_Id),
+    \+ node_deleted(Layer, S_Id),
     once(terminus_store:id_triple(Layer, S_Id, _, _)),
     refute_subject(Schema,Validation_Object,S_Id,Witness).
+
+documents_to_update(Validation_Object, Concerns, Count, Misfits) :-
+    findall(misfit(Class, Part, Reason)-S_Id,
+            distinct(S_Id-Part,
+                     document_to_update(Validation_Object, Concerns, Class, S_Id, Part, Reason)),
+            Unsorted),
+    pairs_values(Unsorted, S_Ids),
+    sort(S_Ids, Documents),
+    length(Documents, Count),
+    sort(Unsorted, Sorted),
+    group_pairs_by_key(Sorted, Groups),
+    maplist(misfit_report(Validation_Object), Groups, Misfits).
+
+% A link to a deleted document comes first, because it can also show as a value
+% of another type.
+document_to_update(Validation_Object, _Concerns, Class, S_Id, Property, missing_document) :-
+    instances_changed(Validation_Object),
+    link_to_deleted_document(Validation_Object, Class, S_Id, Property).
+document_to_update(Validation_Object, Concerns, Class, S_Id, Part, Reason) :-
+    stored_misfit(Validation_Object, Concerns, Class, S_Id, Part, Witness),
+    misfit_reason(Witness, Validation_Object, Class, Part, Reason).
+
+% The links are looked up in the layer before the migration. In the new layer
+% the store walks over all that was removed to find that a deleted document has
+% nothing left, which is quadratic when a migration deletes a large class.
+link_to_deleted_document(Validation_Object, Class, S_Id, Property) :-
+    instance_layer(Validation_Object, Layer),
+    parent(Layer, Parent),
+    subject_deleted(Validation_Object, Deleted_Id),
+    (   terminus_store:id_triple(Parent, Holder_Id, P_Id, Deleted_Id)
+    ;   terminus_store:id_triple_addition(Layer, Holder_Id, P_Id, Deleted_Id)
+    ),
+    \+ node_deleted(Layer, Holder_Id),
+    % The deletion of a document also takes away the links to it.
+    (   terminus_store:id_triple_removal(Layer, Holder_Id, P_Id, Deleted_Id)
+    ->  lost_link_was_needed(Validation_Object, Layer, Holder_Id, P_Id)
+    ;   true
+    ),
+    document_with_node(Layer, Holder_Id, P_Id, Class, S_Id, Property).
+
+node_deleted(Layer, Node_Id) :-
+    global_prefix_expand(rdf:type, Rdf_Type),
+    terminus_store:predicate_id(Layer, Rdf_Type, Rdf_Type_Id),
+    once(terminus_store:id_triple_removal(Layer, Node_Id, Rdf_Type_Id, _)),
+    \+ terminus_store:id_triple_addition(Layer, Node_Id, Rdf_Type_Id, _).
+
+lost_link_was_needed(Validation_Object, Layer, Holder_Id, P_Id) :-
+    class_of_node(Layer, Holder_Id, Class),
+    database_schema(Validation_Object, Schema),
+    once(refute_cardinality(Schema, Validation_Object, Holder_Id, P_Id, Class, _)).
+
+class_of_node(Layer, Node_Id, Class) :-
+    global_prefix_expand(rdf:type, Rdf_Type),
+    terminus_store:predicate_id(Layer, Rdf_Type, Rdf_Type_Id),
+    terminus_store:id_triple(Layer, Node_Id, Rdf_Type_Id, Class_Id),
+    terminus_store:object_id(Layer, node(Class_String), Class_Id),
+    atom_string(Class, Class_String).
+
+% A List and an Array keep their members in nodes of their own.
+document_with_node(Layer, Node_Id, P_Id, Class, S_Id, Property) :-
+    class_of_node(Layer, Node_Id, Node_Class),
+    (   (   is_list_type(Node_Class)
+        ;   is_array_type(Node_Class)
+        )
+    ->  terminus_store:id_triple(Layer, Parent_Id, Parent_P_Id, Node_Id),
+        document_with_node(Layer, Parent_Id, Parent_P_Id, Class, S_Id, Property)
+    ;   Class = Node_Class,
+        S_Id = Node_Id,
+        terminus_store:predicate_id(Layer, Property_String, P_Id),
+        atom_string(Property, Property_String)
+    ).
+
+misfit_reason(Witness, Validation_Object, Class, Part, Reason) :-
+    get_dict('@type', Witness, Type),
+    (   misfit_reason_(Type, Witness, Validation_Object, Class, Part, Found)
+    ->  Reason = Found
+    ;   Reason = wrong_type
+    ).
+
+misfit_reason_(no_choice_is_cardinality_one, _, _, _, _, no_choice).
+misfit_reason_(forbidden_oneof_property_present, _, _, _, _, too_many_choices).
+misfit_reason_(invalid_predicate, _, _, _, _, not_in_schema).
+misfit_reason_(class_not_defined, _, _, _, _, not_in_schema).
+misfit_reason_(reifying_abstract_class, _, _, _, _, abstract_class).
+misfit_reason_(instance_not_cardinality_one, Witness, Validation_Object, _, _, Reason) :-
+    range_term_list(Validation_Object, Witness.instance, Witness.predicate, Values),
+    (   Values = []
+    ->  Reason = no_value
+    ;   Reason = too_many_values
+    ).
+misfit_reason_(instance_has_wrong_cardinality, Witness, Validation_Object, Class, Property, Reason) :-
+    Count = Witness.cardinality,
+    (   Count = 0
+    ->  Reason = no_value
+    ;   class_predicate_conjunctive_type(Validation_Object, Class, Property, Descriptor),
+        memberchk(Descriptor, [cardinality(_, Min, _), set(_, Min, _)]),
+        Count < Min
+    ->  Reason = too_few_values
+    ;   Reason = too_many_values
+    ).
+
+misfit_report(Validation_Object, misfit(Class, Part, Reason)-S_Ids, Report) :-
+    'document/json':database_and_default_prefixes(Validation_Object, Prefixes),
+    instance_layer(Validation_Object, Layer),
+    length(S_Ids, Count),
+    findall(Id,
+            limit(10,
+                  (   member(S_Id, S_Ids),
+                      terminus_store:subject_id(Layer, Subject, S_Id),
+                      'document/json':compress_dict_uri(Subject, Prefixes, Id))),
+            Examples),
+    schema_name(Prefixes, Class, Class_Name),
+    Common = _{ class: Class_Name, reason: Reason, count: Count, examples: Examples },
+    (   Part = none
+    ->  Report = Common
+    ;   is_list(Part)
+    ->  maplist(schema_name(Prefixes), Part, Names),
+        Report = Common.put(choices, Names)
+    ;   schema_name(Prefixes, Part, Name),
+        Report = Common.put(property, Name)
+    ).
+
+schema_name(Prefixes, Uri, Name) :-
+    'document/json':compress_schema_uri(Uri, Prefixes, Name).
 
 /*
  * refute_instance_schema(+Validation_Object, +Concerns, -Witness) is nondet.
@@ -842,29 +976,43 @@ refute_instance_schema(Validation_Object, Concerns, Witness) :-
              ;   refute_stored_document(Validation_Object, Concerns, Witness))).
 
 refute_written_document(Validation_Object, Witness) :-
-    validation_object{ instance_objects: Instance_Objects } :< Validation_Object,
-    exists(validation_object_changed, Instance_Objects),
+    instances_changed(Validation_Object),
     refute_instance(Validation_Object, Witness).
 
+instances_changed(Validation_Object) :-
+    validation_object{ instance_objects: Instance_Objects } :< Validation_Object,
+    exists(validation_object_changed, Instance_Objects).
+
 refute_stored_document(Validation_Object, Concerns, Witness) :-
+    stored_misfit(Validation_Object, Concerns, _Class, _S_Id, _Part, Witness).
+
+/*
+ * stored_misfit(+Validation_Object, +Concerns, -Class, -S_Id, -Part, -Witness) is nondet.
+ *
+ * Part is the property which does not fit, the keys of a group of @oneOf, or
+ * none when the class itself is the reason.
+ */
+stored_misfit(Validation_Object, Concerns, Class, S_Id, Part, Witness) :-
     database_schema(Validation_Object, Schema),
     instance_layer(Validation_Object, Layer),
     member(Class-Concern, Concerns),
-    refute_concern(Concern, Schema, Validation_Object, Layer, Class, Witness).
+    refute_concern(Concern, Schema, Validation_Object, Layer, Class, S_Id, Part, Witness).
 
-refute_concern(gone, Schema, Validation_Object, Layer, Class, Witness) :-
+refute_concern(gone, Schema, Validation_Object, Layer, Class, S_Id, none, Witness) :-
     document_of_class(Layer, Class, S_Id),
     (   schema_is_abstract(Schema, Class)
     ->  refute_abstract(Validation_Object, S_Id, Class, Witness)
     ;   refute_document_without_class(Schema, Validation_Object, Layer, S_Id, Class, Witness)
     ).
-refute_concern(parts(Choices, Properties), Schema, Validation_Object, Layer, Class, Witness) :-
+refute_concern(parts(Choices, Properties), Schema, Validation_Object, Layer, Class, S_Id, Part, Witness) :-
     maplist(predicate_in_layer(Layer), Properties, Predicates),
     maplist(choices_in_layer(Layer), Choices, Groups),
     document_of_class(Layer, Class, S_Id),
     (   member(Group, Groups),
+        Group = Part-_,
         refute_stored_choice(Validation_Object, Layer, S_Id, Class, Group, Witness)
     ;   member(Predicate, Predicates),
+        property_of_predicate(Predicate, Part),
         refute_stored_property(Predicate, Schema, Validation_Object, Layer, S_Id, Class, Witness)
     ).
 
@@ -880,6 +1028,9 @@ predicate_in_layer(Layer, Property, Predicate) :-
     ->  Predicate = stored(P_Id, Property)
     ;   Predicate = unknown(Property)
     ).
+
+property_of_predicate(stored(_, Property), Property).
+property_of_predicate(unknown(Property), Property).
 
 choices_in_layer(Layer, Keys, Keys-P_Ids) :-
     findall(P_Id,

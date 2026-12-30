@@ -7,7 +7,7 @@
               infer_weakening_migration/3,
               infer_arbitrary_migration/3,
               schema_change_concerns/2,
-              operations_are_weakening/1,
+              migration_validation_objects/3,
               type_weaken/3
           ]).
 
@@ -22,6 +22,7 @@
 :- use_module(library(when)).
 :- use_module(library(option)).
 :- use_module(library(lists)).
+:- use_module(library(pairs), [pairs_keys/2]).
 
 % performance
 :- use_module(library(apply)).
@@ -1242,6 +1243,45 @@ schema_concerns(Before, After, Concerns) :-
             Unsorted),
     % A dict has no order that stays the same from one start to the next.
     sort(Unsorted, Concerns).
+
+/*
+ * migration_concerns(+Before, +After, +Operations, -Concerns) is det.
+ *
+ * As schema_concerns/3, for documents which the migration has converted. A
+ * class that is new, or that another class was moved to, can have documents
+ * here, and all of it is a concern.
+ */
+migration_concerns(Before, After, Operations, Concerns) :-
+    migration_list_to_ast_list(Operations, Terms),
+    findall(Key,
+            (   member(move_class(_, Name), Terms),
+                schema_name_key(Name, After, Key)),
+            Moved),
+    foldl([Key, Schema, Without]>>(
+              del_dict(Key, Schema, _, Without)
+          ->  true
+          ;   Without = Schema),
+          Moved, Before, Compared),
+    schema_concerns(Compared, After, Changed),
+    ancestors_by_class(After, Supermap),
+    default_prefixes(Defaults),
+    findall(Class_Ex-Concern,
+            (   get_dict(Class, After, Definition),
+                class_can_have_documents(Definition),
+                \+ get_dict(Class, Compared, _),
+                class_parts(Class, After, Supermap, Parts, Groups),
+                pairs_keys(Parts, Properties),
+                sort(Properties, Property_Set),
+                expand_concern(parts(Groups, Property_Set), Defaults, Concern),
+                prefix_expand_schema(Class, Defaults, Class_Ex)),
+            New),
+    append(Changed, New, Concerns).
+
+migration_validation_objects(Concerns, Validations, New_Validations) :-
+    maplist({Concerns}/[Validation, New_Validation]>>put_dict(
+                _{ inside_migration: true, schema_concerns: Concerns },
+                Validation, New_Validation),
+            Validations, New_Validations).
 
 expand_concern(gone, _Defaults, gone).
 expand_concern(parts(Choices, Properties), Defaults, parts(Choices_Ex, Properties_Ex)) :-
@@ -2887,12 +2927,17 @@ perform_instance_migration_on_transaction(Before_Transaction, Operations, After_
     ensure_transaction_has_builder(instance, Before_Transaction),
     ensure_transaction_has_builder(schema, Before_Transaction),
     refute_ungated_rebase(Operations, Options),
+    create_class_dictionary(Before_Transaction, Before),
     interpret_operations(Operations, Before_Transaction, After_Transaction, Options, Count),
     length(Operations, Op_Count),
-    % run logic here.
-    (   option(dry_run(true), Options)
-    ->  true
-    ;   run_transactions([After_Transaction], false, _, [inside_migration(true)])
+    (   option(forbid_instance_rewrites(true), Options)
+    ->  true % an apply checks what it commits
+    ;   create_class_dictionary(After_Transaction, After),
+        migration_concerns(Before, After, Operations, Concerns),
+        (   option(dry_run(true), Options)
+        ->  check_migration(After_Transaction, Concerns)
+        ;   run_transactions([After_Transaction], false, _, [inside_migration(Concerns)])
+        )
     ),
 
     (   option(verbose(true), Options)
@@ -2906,6 +2951,13 @@ perform_instance_migration_on_transaction(Before_Transaction, Operations, After_
     ).
 
 
+check_migration(Transaction, Concerns) :-
+    transaction_objects_to_validation_objects([Transaction], Validations0),
+    migration_validation_objects(Concerns, Validations0, Validations),
+    validate_validation_objects(Validations, false, Witnesses),
+    do_or_die(Witnesses = [],
+              error(schema_check_failure(Witnesses), _)).
+
 /* RebaseIRIPrefix rewrites every stored IRI under `from` — destructive
  * enough that even as an explicit operation it requires opt-in. */
 refute_ungated_rebase(Operations, Options) :-
@@ -2915,20 +2967,6 @@ refute_ungated_rebase(Operations, Options) :-
         \+ option(allow_destructive_migration(true), Options)
     ->  throw(error(destructive_migration_requires_opt_in("RebaseIRIPrefix"), _))
     ;   true).
-
-operation_is_weakening(create_class(_)).
-operation_is_weakening(create_class_property(_,_,Type)) :-
-    type_allows_absence(Type).
-operation_is_weakening(upcast_class_property(_,_,_)).
-operation_is_weakening(replace_class_metadata(_,_)).
-operation_is_weakening(replace_class_documentation(_,_)).
-operation_is_weakening(replace_class_base(_,_)).
-operation_is_weakening(delete_class_base(_)).
-operation_is_weakening(replace_context_metadata(_)).
-operation_is_weakening(replace_context_documentation(_)).
-
-operations_are_weakening(L) :-
-    maplist(operation_is_weakening, L).
 
 :- begin_tests(migration).
 
@@ -3345,7 +3383,8 @@ test(cast_link_to_string_converts_values,
 
     Term_Ops = [
         cast_class_property("LKA", "ref", "xsd:string", error),
-        cast_class_property("LKA", "oref", "xsd:string", error)
+        cast_class_property("LKA", "oref", json{ '@type' : "Optional",
+                                                 '@class' : "xsd:string" }, error)
     ],
     migration_list_to_ast_list(Ops, Term_Ops),
 
@@ -4789,14 +4828,26 @@ create_class_property_without_value(Type, Default, Values) :-
     ;   Values = none
     ).
 
+:- meta_predicate documents_to_update_after(0, -).
+documents_to_update_after(Goal, Class-Property-Reason-Count) :-
+    catch((Goal, Witnesses = none),
+          error(schema_check_failure(Witnesses), _),
+          true),
+    Witnesses = [Witness],
+    _{ '@type' : documents_need_updating, count : Count, misfits : Misfits } :< Witness,
+    member(Misfit, Misfits),
+    _{ class : Class, property : Property, reason : Reason } :< Misfit.
+
 test(create_property_with_a_minimum_and_no_default,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
-      true(Values == none)
+      all(Found == ['A'-some-no_value-1])
      ]) :-
-    create_class_property_without_value(
-        _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
-        none, Values).
+    documents_to_update_after(
+        create_class_property_without_value(
+            _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
+            none, _),
+        Found).
 
 test(create_property_with_a_minimum_and_one_default,
      [setup(setup_temp_store(State)),
@@ -4810,11 +4861,13 @@ test(create_property_with_a_minimum_and_one_default,
 test(create_property_with_a_default_that_cannot_reach_the_minimum,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
-      error(schema_check_failure([_]), _)
+      all(Found == ['A'-some-too_few_values-1])
      ]) :-
-    create_class_property_without_value(
-        _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 2},
-        some("d"), _Values).
+    documents_to_update_after(
+        create_class_property_without_value(
+            _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 2},
+            some("d"), _),
+        Found).
 
 cast_schema('
 { "@base": "terminusdb:///data/",
@@ -4870,17 +4923,21 @@ test(cast_to_required_fills_the_default,
     Values = [_, _, _],
     apply(cast_property(Property, Type, value(Default)), Values).
 
-test(cast_leaves_a_document_without_a_value_as_it_is,
+test(cast_to_optional_leaves_a_document_without_a_value_as_it_is,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
-      forall(member(Type-Default,
-                    ["xsd:integer"-error,
-                     "xsd:integer"-value("not a number"),
-                     json{'@type':"Optional", '@class':"xsd:integer"}-value(9)])),
       true(Values == [5, none, none])
      ]) :-
     Values = [_, _, _],
-    apply(cast_property("n", Type, Default), Values).
+    apply(cast_property("n", json{'@type':"Optional", '@class':"xsd:integer"}, value(9)), Values).
+
+test(cast_to_required_needs_a_value_in_each_document,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Default, [error, value("not a number")])),
+      all(Found == ['Cast'-n-no_value-2, 'CastChild'-n-no_value-2])
+     ]) :-
+    documents_to_update_after(cast_property("n", "xsd:integer", Default, _, _, _), Found).
 
 test(create_required_property_with_a_default_of_any_type,
      [setup(setup_temp_store(State)),

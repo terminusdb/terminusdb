@@ -135,11 +135,7 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
     transaction_objects_to_validation_objects([Our_Commit_Transaction], [Our_Commit_Validation_Object_Unchanged]),
 
     mark_changes_of_commit(Our_Commit_Validation_Object_Unchanged,
-                           Our_Commit_Validation_Object0),
-    (   schema_change_for_commit(Their_Repo_Context, Their_Commit_Id, migration(Operations))
-    ->  Our_Commit_Validation_Object = (Our_Commit_Validation_Object0.put(replayed_migration, Operations))
-    ;   Our_Commit_Validation_Object = Our_Commit_Validation_Object0
-    ),
+                           Our_Commit_Validation_Object),
 
     % validate the branch context
     validate_validation_objects([Our_Commit_Validation_Object], Witnesses),

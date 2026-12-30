@@ -2088,6 +2088,30 @@ api_error_jsonld_(migration, error(unused_property_default(Class, Property), _),
                               'api:property' : Property
                             }
             }.
+api_error_jsonld_(migration, error(schema_check_failure([Witness]), _), JSON) :-
+    get_dict('@type', Witness, documents_need_updating),
+    !,
+    _{ count: Count, misfits: Misfits } :< Witness,
+    maplist(misfit_message, Misfits, Sentences),
+    (   member(Misfit, Misfits),
+        memberchk(Misfit.reason, [no_value, too_few_values])
+    ->  Advice = "Give a default that fits the type, or update the documents first."
+    ;   Advice = "Update the documents first."
+    ),
+    documents_phrase(Count, Documents, Need),
+    format(string(Start), "~s ~s updating before this migration can run, and nothing was changed.", [Documents, Need]),
+    append([[Start], Sentences, [Advice]], Parts),
+    atomic_list_concat(Parts, ' ', Msg_Atom),
+    atom_string(Msg_Atom, Msg),
+    maplist(misfit_jsonld, Misfits, Invalid),
+    JSON = _{'@type' : 'api:MigrationErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : 'api:MigrationLeavesInvalidDocuments',
+                              'api:document_count' : Count,
+                              'api:invalid_documents' : Invalid
+                            }
+            }.
 api_error_jsonld_(migration, error(schema_check_failure(Witnesses), _), JSON) :-
     format(string(Msg), "There was an error when schema checking", []),
     JSON = _{'@type' : 'api:MigrationErrorResponse',
@@ -2221,6 +2245,49 @@ api_error_jsonld_(concat, error(not_a_base_layer(Layer, Descriptor), _), JSON) :
                               'api:layer' : Layer
                             }
             }.
+
+documents_phrase(1, "1 document", "needs") :-
+    !.
+documents_phrase(Count, Phrase, "need") :-
+    format(string(Phrase), "~D documents", [Count]).
+
+misfit_message(Misfit, Message) :-
+    documents_phrase(Misfit.count, Documents, _),
+    misfit_part(Misfit, Part),
+    misfit_reason_phrase(Misfit.reason, Part, Reason),
+    format(string(Message), "~s of class ~w: ~s.", [Documents, Misfit.class, Reason]).
+
+misfit_part(Misfit, Part) :-
+    (   get_dict(property, Misfit, Property)
+    ->  format(string(Part), "the property ~w", [Property])
+    ;   get_dict(choices, Misfit, Choices)
+    ->  atomic_list_concat(Choices, ', ', Names),
+        format(string(Part), "the choice between ~w", [Names])
+    ;   Part = "the class"
+    ).
+
+misfit_reason_phrase(Reason, Part, Phrase) :-
+    misfit_reason_format(Reason, Format),
+    format(string(Phrase), Format, [Part]).
+
+misfit_reason_format(no_value, "no value for ~s").
+misfit_reason_format(too_few_values, "too few values for ~s").
+misfit_reason_format(too_many_values, "too many values for ~s").
+misfit_reason_format(wrong_type, "a value of another type for ~s").
+misfit_reason_format(missing_document, "a link to a document that is gone in ~s").
+misfit_reason_format(no_choice, "none made of ~s").
+misfit_reason_format(too_many_choices, "more than one made of ~s").
+misfit_reason_format(not_in_schema, "the schema no longer has ~s").
+misfit_reason_format(abstract_class, "~s is abstract").
+
+misfit_jsonld(Misfit, JSON) :-
+    dict_pairs(Misfit, _, Pairs),
+    maplist([Key-Value, Api_Key-Value]>>(
+                (   Key = count
+                ->  Api_Key = 'api:document_count'
+                ;   atom_concat('api:', Key, Api_Key))),
+            Pairs, Api_Pairs),
+    dict_pairs(JSON, _, Api_Pairs).
 
 error_type(API, Type) :-
     do_or_die(
