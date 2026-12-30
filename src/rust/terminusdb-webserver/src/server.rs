@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::config::MAX_BODY_SIZE;
+use crate::connection::HoldingListener;
 use crate::routes::root_redirect;
 
 /// Global counter for active HTTP connections.
@@ -255,7 +256,7 @@ pub fn start_with_routes(
                 }
             };
             tx.send(Ok(())).ok();
-            if let Err(e) = axum::serve(tokio_listener, app).await {
+            if let Err(e) = axum::serve(HoldingListener(tokio_listener), app).await {
                 crate::log::log_error(format!(
                     "[terminusdb-webserver] server error on port {}: {}",
                     port, e
