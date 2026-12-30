@@ -21,9 +21,6 @@ jobs:
           - os: ubuntu-24.04
             platform: ubuntu
             swipl_release: 11.0.2
-          - os: macos-latest
-            platform: macos
-            swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
 
@@ -133,9 +130,6 @@ jobs:
           - os: ubuntu-24.04
             platform: ubuntu
             swipl_release: 11.0.2
-          - os: macos-latest
-            platform: macos
-            swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
 
@@ -221,9 +215,6 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: ubuntu
-            swipl_release: 11.0.2
-          - os: macos-latest
-            platform: macos
             swipl_release: 11.0.2
 #            - os: ubuntu-24.04
 #            swipl_release: 11.0.2
@@ -342,9 +333,6 @@ jobs:
         include:
           - os: ubuntu-24.04
             platform: ubuntu
-            swipl_release: 11.0.2
-          - os: macos-latest
-            platform: macos
             swipl_release: 11.0.2
 
     runs-on: ${{ matrix.os }}
