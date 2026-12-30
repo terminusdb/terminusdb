@@ -384,5 +384,86 @@ describe('rebase-conflict-resolution', function () {
         expect((await read('other', { ...inSchema, id: 'Choice', as_list: false }))['@oneOf']).to.have.deep.members(groups)
       })
     })
+
+    describe('and a class or a property that one branch removes', function () {
+      const Loose = (...values) => ({ '@type': 'Enum', '@id': 'Loose', '@value': values })
+      const more = { ...Spare, more: { '@type': 'Optional', '@class': 'xsd:string' } }
+      const note = 'terminusdb:///schema#note'
+      const put = (cls) => (branch) => write('put', branch, cls, inSchema)
+      const remove = (id) => (branch) => write('delete', branch, [id], inSchema)
+      const move = (from, to) => async (branch) => {
+        const r = await request(agent.post(`/api/migration/${path}/local/branch/${branch}`)
+          .send({ author: 'a', message: 'm', operations: [{ '@type': 'MoveClass', from, to }] }))
+        expect(r.status, r.text).to.equal(200)
+      }
+
+      beforeEach(async function () {
+        await write('post', 'main', Loose('a', 'b'), inSchema)
+        expect((await onto()).status).to.equal(200)
+      })
+
+      const deleted = 'schema_deleted_by_one_branch'
+      const both = 'schema_changed_by_both_branches'
+      const conflicts = {
+        'a deleted class and a new property of it': [remove('Spare'), put(more), 'Spare', 'terminusdb:///schema#more', deleted],
+        'a deleted class and a property less': [
+          remove('Spare'), put({ '@type': 'Class', '@id': 'Spare' }), 'Spare', 'terminusdb:///schema#name', deleted,
+        ],
+        'a deleted enum and a new value of it': [remove('Loose'), put(Loose('a', 'b', 'c')), 'Loose', '@value', deleted],
+        'a moved class and a new property of it': [move('Spare', 'Part'), put(more), 'Spare', 'terminusdb:///schema#more', deleted],
+        'a moved enum and a value less': [move('Loose', 'Tight'), put(Loose('a')), 'Loose', '@value', deleted],
+        'a class that becomes an enum and a new property of it': [
+          put({ '@type': 'Enum', '@id': 'Spare', '@value': ['x'] }), put(more), 'Spare', 'terminusdb:///schema#more', deleted,
+        ],
+        'a property that is gone and its new type': [
+          put({ ...Item, note: undefined }), put({ ...Item, note: { '@type': 'Optional', '@class': 'xsd:integer' } }),
+          'Item', note, both,
+        ],
+      }
+      for (const [name, [one, another, cls, property, type]] of Object.entries(conflicts)) {
+        for (const [removes, changes] of [['other', 'main'], ['main', 'other']]) {
+          it(`is refused for ${name}, removed on ${removes}`, async function () {
+            await one(removes)
+            await another(changes)
+            const before = await read('other', inSchema)
+            const r = await onto()
+            expect(r.status, r.text).to.equal(400)
+            const iri = `terminusdb:///schema#${cls}`
+            expect(r.body['api:error']['api:witness']).to.deep.include({ '@type': type, class: iri, property })
+            expect(r.body['api:message']).to.contain(iri).and.to.contain(property)
+            expect(await read('other', inSchema)).to.deep.equal(before)
+          })
+        }
+      }
+
+      const agreements = {
+        'the same class on both': [remove('Spare'), remove('Spare'), ['Item', 'Kind', 'Loose']],
+        'the same move on both': [move('Spare', 'Part'), move('Spare', 'Part'), ['Item', 'Kind', 'Loose', 'Part']],
+        'a class each': [remove('Spare'), remove('Loose'), ['Item', 'Kind']],
+        'a class while the other changes another': [remove('Spare'), put(Loose('a', 'b', 'c')), ['Item', 'Kind', 'Loose']],
+        'a class while the other adds one': [
+          remove('Spare'), (branch) => write('post', branch, { ...Spare, '@id': 'New' }, inSchema), ['Item', 'Kind', 'Loose', 'New'],
+        ],
+      }
+      for (const [name, [one, another, classes]] of Object.entries(agreements)) {
+        for (const [removes, changes] of [['other', 'main'], ['main', 'other']]) {
+          it(`goes through for ${name}, removed on ${removes}`, async function () {
+            await one(removes)
+            await another(changes)
+            const r = await onto()
+            expect(r.status, r.text).to.equal(200)
+            const ids = (await read('other', inSchema)).map((d) => d['@id']).filter((id) => id)
+            expect(ids).to.have.members(classes)
+          })
+        }
+      }
+
+      it('goes through for the same property on both', async function () {
+        for (const branch of ['other', 'main']) await put({ ...Item, note: undefined })(branch)
+        const r = await onto()
+        expect(r.status, r.text).to.equal(200)
+        expect(await read('other', { ...inSchema, id: 'Item', as_list: false })).to.not.have.property('note')
+      })
+    })
   })
 })

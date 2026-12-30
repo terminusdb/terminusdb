@@ -9,6 +9,7 @@
 :- use_module(library(apply)).
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
+:- use_module(library(dicts), [dict_keys/2]).
 :- use_module(library(option)).
 
 :- use_module(core(util)).
@@ -37,6 +38,8 @@
                   database_prefixes/2,
                   delete_document/3,
                   get_document/3,
+                  get_schema_document/3,
+                  id_schema_json/3,
                   insert_document/3,
                   insert_document/4,
                   rdf_list_list/3,
@@ -109,6 +112,105 @@ has_layer_of_parent(Repo_Context, Commit_Uri, Type) :-
     commit_uri_to_parent_uri(Repo_Context, Commit_Uri, Parent_Uri),
     layer_uri_for_commit(Repo_Context, Parent_Uri, Type, Layer_Uri),
     !.
+
+% class_conflicts(+Repo_Context, +Head_Uri, +Commit_Uri, -Witnesses) is det.
+%
+% A change can also be lost without a second value: the replay of a deletion
+% takes the class with what the other branch did to it, and a change of a class
+% that is gone has no effect. So each class that the commit changes is compared
+% in three states: before the commit, after it, and at the head it goes onto.
+class_conflicts(Repo_Context, Head_Uri, Commit_Uri, Witnesses) :-
+    (   commit_uri_to_parent_uri(Repo_Context, Commit_Uri, Parent_Uri),
+        layer_uri_for_commit(Repo_Context, Parent_Uri, schema, Parent_Layer_Uri),
+        \+ layer_uri_for_commit(Repo_Context, Commit_Uri, schema, Parent_Layer_Uri)
+    ->  maplist(commit_transaction(Repo_Context), [Parent_Uri, Commit_Uri, Head_Uri],
+                [Before, After, Head]),
+        findall(Class, changed_class(Before, After, Class), Classes0),
+        sort(Classes0, Classes),
+        findall(Witness,
+                (   member(Class, Classes),
+                    class_state(Before, Class, Old),
+                    class_state(After, Class, New),
+                    class_state(Head, Class, Ours),
+                    class_conflict(Old, New, Ours, Type, Property),
+                    Witness = witness{ '@type' : Type, class : Class, property : Property }),
+                Found),
+        sort(Found, Witnesses)
+    ;   Witnesses = []).
+
+commit_transaction(Repo_Context, Commit_Uri, Transaction) :-
+    commit_id_uri(Repo_Context, Commit_Id, Commit_Uri),
+    commit_query_context(Repo_Context, Commit_Id, Transaction, _).
+
+changed_class(Before, After, Class) :-
+    database_schema(After, Schema),
+    (   xrdf_added(Schema, Node, _, _),
+        schema_node_owner(Schema, Node, Class)
+    ;   xrdf_deleted(Schema, Node, _, _),
+        database_schema(Before, Schema_Before),
+        schema_node_owner(Schema_Before, Node, Class)).
+
+class_state(Transaction, Class, State) :-
+    (   Class == 'terminusdb://context'
+    ->  get_schema_document(Transaction, '@context', State)
+    ;   database_schema(Transaction, Schema),
+        id_schema_json(Schema, Class, State)
+    ->  true
+    ;   State = gone).
+
+% A class that becomes an enumeration is gone as a class.
+class_conflict(Old, New, Ours, Type, Property) :-
+    is_dict(Old),
+    (   is_gone(Old, New)
+    ->  \+ is_gone(Old, Ours),
+        Type = schema_deleted_by_one_branch,
+        changed_part(Old, Ours, Property)
+    ;   is_gone(Old, Ours)
+    ->  Type = schema_deleted_by_one_branch,
+        changed_part(Old, New, Property)
+    ;   Type = schema_changed_by_both_branches,
+        (   removed_and_changed(Old, New, Ours, Property)
+        ;   removed_and_changed(Old, Ours, New, Property))).
+
+is_gone(_, gone) :- !.
+is_gone(Old, State) :-
+    Old.'@type' \== State.'@type'.
+
+changed_part(Old, State, Property) :-
+    dict_keys(Old, Old_Keys),
+    dict_keys(State, Keys),
+    ord_union(Old_Keys, Keys, All),
+    member(Property, All),
+    \+ same_part(Property, Old, State).
+
+same_part(Property, Old, State) :-
+    get_dict(Property, Old, Old_Value),
+    get_dict(Property, State, Value),
+    same_value(Property, Old_Value, Value).
+
+% The parents, the groups of choices and the languages have no order.
+same_value(Property, Old, New) :-
+    memberchk(Property, ['@inherits', '@oneOf', '@documentation']),
+    is_list(Old),
+    is_list(New),
+    !,
+    msort(Old, Sorted),
+    msort(New, Sorted).
+same_value(_, Value, Value).
+
+% The parents and the groups of choices of the two branches go together.
+removed_and_changed(Old, One, Other, Property) :-
+    get_dict(Key, Old, Old_Value),
+    \+ memberchk(Key, ['@inherits', '@oneOf']),
+    get_dict(Key, Other, Other_Value),
+    (   get_dict(Key, One, One_Value)
+    ->  memberchk(Key, ['@documentation', '@properties', '@values']),
+        is_dict(Old_Value),
+        is_dict(One_Value),
+        is_dict(Other_Value),
+        removed_and_changed(Old_Value, One_Value, Other_Value, Property)
+    ;   \+ same_value(Key, Old_Value, Other_Value),
+        Property = Key).
 
 % schema_conflicts(+Repo_Context, +Commit_Id, +Transaction, +Validation_Object, -Witnesses) is det.
 %
@@ -224,8 +326,10 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
                            Our_Commit_Validation_Object),
 
     % validate the branch context
+    class_conflicts(Our_Repo_Context, Us_Commit_Uri, Their_Commit_Uri, Class_Conflicts),
     schema_conflicts(Our_Repo_Context, Their_Commit_Id, Our_Commit_Transaction,
-                     Our_Commit_Validation_Object, Conflicts),
+                     Our_Commit_Validation_Object, Value_Conflicts),
+    append(Class_Conflicts, Value_Conflicts, Conflicts),
     (   Conflicts = []
     ->  validate_validation_objects([Our_Commit_Validation_Object], Witnesses)
     ;   Witnesses = Conflicts),

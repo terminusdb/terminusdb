@@ -19,6 +19,7 @@
               get_document/5,
               get_document_uri/3,
               get_schema_document/3,
+              id_schema_json/3,
               get_schema_document_uri/2,
               get_document_by_type/3,
               get_document_uri_by_type/3,
