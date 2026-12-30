@@ -5,6 +5,7 @@
               refute_schema/2,
               is_enum/2,
               is_schema_enum/2,
+              is_unit/1,
               is_simple_class/2,
               is_frame_class/2,
               is_json_class/2,

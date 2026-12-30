@@ -1,6 +1,7 @@
 :- module('document/instance', [
               refute_instance/2,
-              refute_instance_schema/2,
+              refute_instance_schema/3,
+              refute_migrated_instances/2,
               refute_existing_object_keys/3,
               refute_referential_integrity/2,
               is_instance/3,
@@ -369,13 +370,16 @@ refute_cardinality_new(Schema,Validation_Object,S_Id,C,Witness) :-
         terminus_store:id_triple_addition(Layer, S_Id, P_Id, _)
     % We only need one right answer
     ->  fail
-    ;   terminus_store:subject_id(Layer, Subject, S_Id),
-        Witness = witness{ '@type': no_choice_is_cardinality_one,
-                           instance: Subject,
-                           class: C,
-                           choices: Keys
-                         }
+    ;   no_choice_witness(Layer, S_Id, C, Keys, Witness)
     ).
+
+no_choice_witness(Layer, S_Id, C, Keys, Witness) :-
+    terminus_store:subject_id(Layer, Subject, S_Id),
+    Witness = witness{ '@type': no_choice_is_cardinality_one,
+                       instance: Subject,
+                       class: C,
+                       choices: Keys
+                     }.
 
 
 refute_built_in_value(Validation_Object, rdf:type,O,Witness) :-
@@ -650,7 +654,7 @@ refute_object_type_(Schema,class(C),Validation_Object,Object,Witness) :-
     \+ is_internal_json_class(C),
     % Skip validation for Foreign types - they reference external data
     \+ is_schema_foreign(Schema, C),
-    \+ is_instance(Validation_Object,Object,C),
+    \+ is_value_of(Validation_Object,Object,C),
     Witness = witness{ '@type': instance_not_of_class,
                        class: C,
                        instance: Object }.
@@ -659,7 +663,7 @@ refute_object_type_(Schema,set(C),Validation_Object,Object,Witness) :-
     \+ is_internal_json_class(C),
     % Skip validation for Foreign types - they reference external data
     \+ is_schema_foreign(Schema, C),
-    \+ is_instance(Validation_Object,Object,C),
+    \+ is_value_of(Validation_Object,Object,C),
     Witness = witness{ '@type': instance_not_of_class,
                        class: C,
                        instance: Object }.
@@ -668,7 +672,7 @@ refute_object_type_(Schema,cardinality(C),Validation_Object,Object,Witness) :-
     \+ is_internal_json_class(C),
     % Skip validation for Foreign types - they reference external data
     \+ is_schema_foreign(Schema, C),
-    \+ is_instance(Validation_Object,Object,C),
+    \+ is_value_of(Validation_Object,Object,C),
     Witness = witness{ '@type': instance_not_of_class,
                        class: C,
                        instance: Object }.
@@ -677,7 +681,7 @@ refute_object_type_(Schema,optional(C),Validation_Object,Object,Witness) :-
     \+ is_internal_json_class(C),
     % Skip validation for Foreign types - they reference external data
     \+ is_schema_foreign(Schema, C),
-    \+ is_instance(Validation_Object,Object,C),
+    \+ is_value_of(Validation_Object,Object,C),
     Witness = witness{ '@type': instance_not_of_class,
                        class: C,
                        instance: Object }.
@@ -686,7 +690,7 @@ refute_object_type_(Schema,array(C,_D),Validation_Object,Object,Witness) :-
     \+ is_schema_foreign(Schema, C),
     database_instance(Validation_Object, Instance),
     xrdf_added(Instance,Object,sys:value,O),
-    \+ is_instance(Validation_Object,O,C),
+    \+ is_value_of(Validation_Object,O,C),
     Witness = witness{
                   '@type': array_instance_not_of_class,
                   class: C,
@@ -701,7 +705,7 @@ refute_object_type_(Schema,list(C),Validation_Object,Object,Witness) :-
                           class:C,
                           list:Object}
     ;   member_list(Validation_Object, Elt,Object),
-        \+ is_instance(Validation_Object,Elt,C),
+        \+ is_value_of(Validation_Object,Elt,C),
         Witness = witness{
                       '@type': list_element_of_wrong_type,
                       class: C,
@@ -728,12 +732,22 @@ refute_object_type_(Schema,table(C),Validation_Object,Object,Witness) :-
         )
     ).
 
+% The value of sys:Unit is rdf:nil, a node without a type.
+is_value_of(_Validation_Object, Value, C) :-
+    is_unit(C),
+    !,
+    global_prefix_expand(rdf:nil, Value).
+is_value_of(Validation_Object, Value, C) :-
+    is_instance(Validation_Object, Value, C).
+
 refute_built_in(Validation_Object,Subject,Predicate,Witness) :-
     database_instance(Validation_Object, Instance),
     xrdf_added(Instance,Subject,Predicate,Value),
     refute_built_in_value(Validation_Object,Predicate,Value,Witness).
 
-refute_abstract(Subject, Class, Witness) :-
+refute_abstract(Validation_Object, S_Id, Class, Witness) :-
+    instance_layer(Validation_Object, Layer),
+    terminus_store:subject_id(Layer, Subject, S_Id),
     Witness = witness{
                   '@type': reifying_abstract_class,
                   class: Class,
@@ -753,7 +767,7 @@ refute_typed_subject(Schema,Validation_Object,S_Id,Class,Witness) :-
             ;   refute_subject_type_change(Validation_Object,S_Id,Witness)
             ;   refute_cardinality_new(Schema,Validation_Object,S_Id,Class,Witness)))
     ;   schema_is_abstract(Schema,Class)
-    ->  refute_abstract(S_Id, Class, Witness)
+    ->  refute_abstract(Validation_Object, S_Id, Class, Witness)
     ;   refute_subject_type_change(Validation_Object,S_Id,Witness)
     ;   refute_key(Schema,Validation_Object,S_Id,P_Id,Class,Witness)
         % NOTE: Perhaps this can be more intelligence predicates
@@ -801,14 +815,146 @@ refute_instance(Validation_Object, Witness) :-
     subject_changed(Validation_Object, Subject),
     refute_subject(Schema,Validation_Object,Subject,Witness).
 
-refute_instance_schema(Validation_Object, Witness) :-
-    refute_schema(Validation_Object,Witness).
-refute_instance_schema(Validation_Object, Witness) :-
+/*
+ * refute_migrated_instances(+Validation_Object, -Witness) is nondet.
+ *
+ * A migration says itself what happens to the documents, so it answers for
+ * the ones which it rewrites and for no other.
+ */
+refute_migrated_instances(Validation_Object, Witness) :-
     database_schema(Validation_Object, Schema),
     instance_layer(Validation_Object, Layer),
-    distinct(S_Id,
-             terminus_store:id_triple(Layer, S_Id, _, _)),
+    subject_changed(Validation_Object, S_Id),
+    once(terminus_store:id_triple(Layer, S_Id, _, _)),
     refute_subject(Schema,Validation_Object,S_Id,Witness).
+
+/*
+ * refute_instance_schema(+Validation_Object, +Concerns, -Witness) is nondet.
+ *
+ * Checks a transaction that changes the schema: the documents which it writes,
+ * and the stored ones which the change of the schema concerns. The layer of
+ * the transaction says nothing about documents of earlier commits, so those
+ * are found by their class. For Concerns see schema_concerns/3.
+ */
+refute_instance_schema(Validation_Object, Concerns, Witness) :-
+    distinct(Witness,
+             (   refute_written_document(Validation_Object, Witness)
+             ;   refute_stored_document(Validation_Object, Concerns, Witness))).
+
+refute_written_document(Validation_Object, Witness) :-
+    validation_object{ instance_objects: Instance_Objects } :< Validation_Object,
+    exists(validation_object_changed, Instance_Objects),
+    refute_instance(Validation_Object, Witness).
+
+refute_stored_document(Validation_Object, Concerns, Witness) :-
+    database_schema(Validation_Object, Schema),
+    instance_layer(Validation_Object, Layer),
+    member(Class-Concern, Concerns),
+    refute_concern(Concern, Schema, Validation_Object, Layer, Class, Witness).
+
+refute_concern(gone, Schema, Validation_Object, Layer, Class, Witness) :-
+    document_of_class(Layer, Class, S_Id),
+    (   schema_is_abstract(Schema, Class)
+    ->  refute_abstract(Validation_Object, S_Id, Class, Witness)
+    ;   refute_document_without_class(Schema, Validation_Object, Layer, S_Id, Class, Witness)
+    ).
+refute_concern(parts(Choices, Properties), Schema, Validation_Object, Layer, Class, Witness) :-
+    maplist(predicate_in_layer(Layer), Properties, Predicates),
+    maplist(choices_in_layer(Layer), Choices, Groups),
+    document_of_class(Layer, Class, S_Id),
+    (   member(Group, Groups),
+        refute_stored_choice(Validation_Object, Layer, S_Id, Class, Group, Witness)
+    ;   member(Predicate, Predicates),
+        refute_stored_property(Predicate, Schema, Validation_Object, Layer, S_Id, Class, Witness)
+    ).
+
+document_of_class(Layer, Class, S_Id) :-
+    global_prefix_expand(rdf:type, Rdf_Type),
+    terminus_store:predicate_id(Layer, Rdf_Type, Rdf_Type_Id),
+    terminus_store:object_id(Layer, node(Class), Class_Id),
+    terminus_store:id_triple(Layer, S_Id, Rdf_Type_Id, Class_Id).
+
+% A property which no document has is not in the dictionary of the layer.
+predicate_in_layer(Layer, Property, Predicate) :-
+    (   terminus_store:predicate_id(Layer, Property, P_Id)
+    ->  Predicate = stored(P_Id, Property)
+    ;   Predicate = unknown(Property)
+    ).
+
+choices_in_layer(Layer, Keys, Keys-P_Ids) :-
+    findall(P_Id,
+            (   member(Key, Keys),
+                terminus_store:predicate_id(Layer, Key, P_Id)),
+            P_Ids).
+
+refute_document_without_class(Schema, Validation_Object, Layer, S_Id, Class, Witness) :-
+    findall(P_Id,
+            (   terminus_store:id_triple(Layer, S_Id, P_Id, _),
+                terminus_store:predicate_id(Layer, Predicate_String, P_Id),
+                atom_string(Predicate, Predicate_String),
+                \+ is_built_in(Predicate)),
+            Unsorted),
+    sort(Unsorted, P_Ids),
+    (   P_Ids = []
+    ->  \+ is_schema_foreign(Schema, Class),
+        terminus_store:subject_id(Layer, Subject, S_Id),
+        Witness = witness{ '@type': class_not_defined,
+                           class: Class,
+                           instance: Subject }
+    ;   member(P_Id, P_Ids),
+        refute_object_type(Schema, Validation_Object, Class, S_Id, P_Id, Witness)
+    ).
+
+refute_stored_choice(Validation_Object, Layer, S_Id, Class, Keys-P_Ids, Witness) :-
+    findall(P_Id,
+            (   member(P_Id, P_Ids),
+                once(terminus_store:id_triple(Layer, S_Id, P_Id, _))),
+            Chosen),
+    (   Chosen = [Choice|Others]
+    ->  (   refute_cardinality_(tagged_union(Class,_), Validation_Object, S_Id, Choice, Witness)
+        ;   member(Other, Others),
+            refute_cardinality_(not_tagged_union(Class,_), Validation_Object, S_Id, Other, Witness)
+        )
+    ;   no_choice_witness(Layer, S_Id, Class, Keys, Witness)
+    ).
+
+refute_stored_property(stored(P_Id, Property), Schema, Validation_Object, Layer, S_Id, Class, Witness) :-
+    (   once(terminus_store:id_triple(Layer, S_Id, P_Id, _))
+    ->  (   refute_cardinality(Schema, Validation_Object, S_Id, P_Id, Class, Witness)
+        ;   refute_stored_value(Schema, Validation_Object, Layer, S_Id, P_Id, Class, Property, Witness)
+        )
+    ;   refute_absent_property(Schema, Validation_Object, S_Id, P_Id, Class, Property, Witness)
+    ).
+refute_stored_property(unknown(Property), Schema, Validation_Object, _Layer, S_Id, Class, Witness) :-
+    refute_absent_property(Schema, Validation_Object, S_Id, Property, Class, Property, Witness).
+
+% The absence of a choice is for its group to judge.
+refute_absent_property(Schema, Validation_Object, S_Id, P_Id, Class, Property, Witness) :-
+    once(schema_class_predicate_conjunctive_type(Schema, Class, Property, _)),
+    refute_cardinality(Schema, Validation_Object, S_Id, P_Id, Class, Witness).
+
+refute_stored_value(Schema, Validation_Object, Layer, S_Id, P_Id, Class, Property, Witness) :-
+    (   schema_class_predicate_type(Schema, Class, Property, Type)
+    *-> terminus_store:id_triple(Layer, S_Id, P_Id, O_Id),
+        terminus_store:object_id(Layer, O, O_Id),
+        storage_object(O, Object),
+        refute_stored_object(Type, Schema, Validation_Object, Object, Witness)
+    ;   refute_object_type(Schema, Validation_Object, Class, S_Id, P_Id, Witness)
+    ).
+
+% refute_object_type_/5 looks at the elements which the last layer adds.
+refute_stored_object(array(C,_), Schema, Validation_Object, Object, Witness) :-
+    !,
+    \+ is_schema_foreign(Schema, C),
+    database_instance(Validation_Object, Instance),
+    xrdf(Instance, Object, sys:value, Element),
+    \+ is_value_of(Validation_Object, Element, C),
+    Witness = witness{ '@type': array_instance_not_of_class,
+                       class: C,
+                       object: Element,
+                       array: Object }.
+refute_stored_object(Type, Schema, Validation_Object, Object, Witness) :-
+    refute_object_type_(Schema, Type, Validation_Object, Object, Witness).
 
 /*
 

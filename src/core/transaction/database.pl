@@ -503,7 +503,10 @@ infer_migrations_for_commit(Validations0,Validations1,Meta_Data,Options) :-
             error(no_inferrable_migration, _))
     ;   option(allow_destructive_migration(true), Options)
     ->  infer_arbitrary_migration(Validations0, Validations1, Meta_Data)
-    ;   infer_weakening_migration(Validations0, Validations1, Meta_Data)
+    ;   infer_weakening_migration(Validations0, Validations1, Meta_Data),
+        % A migration on record says that it left the documents fitting.
+        forall(member(Validation, Validations1),
+               get_dict(schema_concerns, Validation, []))
     ->  true
     ;   Validations0 = Validations1,
         Meta_Data = _{}
