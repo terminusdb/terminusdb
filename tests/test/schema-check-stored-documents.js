@@ -457,6 +457,15 @@ describe('schema-check-stored-documents', function () {
       expect(r.body['api:error']['api:witnesses'][0].instance).to.equal('terminusdb:///data/Plain/plain')
     })
 
+    it('converts the values of heirs in a cast', async function () {
+      await document.insert(agent, { schema: { '@type': 'Class', '@id': 'Heir', '@inherits': ['Plain'] } })
+      await document.insert(agent, { instance: { '@type': 'Heir', '@id': 'Heir/1', name: 'heir', size: 6 } })
+      await insertOther('later')
+      await accepts([cast('Plain', 'size', optional('xsd:string'))])
+      expect((await stored('Heir/1')).size).to.equal('6')
+      expect((await stored('Plain/sized')).size).to.equal('5')
+    })
+
     it('is replayed by a rebase as it was accepted', async function () {
       const work = `${path}/local/branch/work`
       await post('branch', { origin: `${path}/local/branch/main` }, work)

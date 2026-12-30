@@ -2532,8 +2532,9 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                     % default_prefixes cannot see it, the database can.
                     prefix_expand_schema(Simple_Type_Ex0, DB_Prefixes, Simple_Type_Ex)
                 ),
+                class_with_property_of(Before, DB_Prefixes, Class, Property, Holder),
                 ask(Before,
-                    (   t(X, rdf:type, '@schema':Class),
+                    (   t(X, rdf:type, Holder),
                         t(X, Property, Value),
                         delete(X, Property, Value)
                     )),
@@ -2629,6 +2630,25 @@ interpret_instance_operation(Op, Before, After, Count) :-
 interpret_instance_operation(Op, _Before, _After, _Count) :-
     operation_string(Op, Op_String),
     throw(error(instance_operation_failed(Op_String), _)).
+
+/*
+ * class_with_property_of(+Before, +Prefixes, +Class, +Property, -Holder) is nondet.
+ *
+ * Holder is Class, or an heir which takes the type of the property from it.
+ * An heir which declares the property itself keeps its own type.
+ */
+class_with_property_of(Before, Prefixes, Class, Property, Holder) :-
+    prefix_expand_schema(Class, Prefixes, Class_Ex),
+    prefix_expand_schema(Property, Prefixes, Property_Ex),
+    database_schema(Before, Schema),
+    findall(Heir, class_subsumed(Before, Heir, Class_Ex), Heirs_Unsorted),
+    sort([Class_Ex|Heirs_Unsorted], Heirs),
+    include({Schema, Property_Ex}/[Heir]>>once(xrdf(Schema, Heir, Property_Ex, _)),
+            Heirs, Declaring_Heirs),
+    exclude(==(Class_Ex), Declaring_Heirs, Declaring),
+    member(Holder, Heirs),
+    \+ (   member(Other, Declaring),
+           class_subsumed(Before, Holder, Other)).
 
 /* Casting stored node references. The lexical value is an enum
  * member's canonical string form — it roundtrips into any enum whose
@@ -4870,6 +4890,34 @@ test(cast_leaves_a_document_without_a_value_as_it_is,
      ]) :-
     Values = [_, _, _],
     apply(cast_property("n", Type, Default), Values).
+
+test(cast_converts_the_values_of_heirs,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true([Child, Grandchild, Own] = ["6"^^_, "7"^^_, 8^^_])
+     ]) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        (   insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastGrandchild", '@inherits' : ["CastChild"] }),
+            insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastOwn", '@inherits' : ["Cast"],
+                                          n : _{ '@type' : "Optional", '@class' : "xsd:integer" } }))),
+    with_test_transaction(
+        Descriptor, C2,
+        (   insert_document(C2, _{ '@id' : 'CastChild/1', '@type' : 'CastChild', n : 6 }, _),
+            insert_document(C2, _{ '@id' : 'CastGrandchild/1', '@type' : 'CastGrandchild', n : 7 }, _),
+            insert_document(C2, _{ '@id' : 'CastOwn/1', '@type' : 'CastOwn', n : 8 }, _))),
+    open_descriptor(Descriptor, commit_info{ author: "me", message: "cast" }, Before),
+    ensure_transaction_has_builder(instance, Before),
+    interpret_instance_operation(
+        cast_class_property("Cast", "n", json{ '@type' : "Optional", '@class' : "xsd:string" }, error),
+        Before, Before, Count),
+    Count == 2,
+    cycle_layer(instance, Before, After),
+    ask(After, (   t('CastChild/1', n, Child),
+                   t('CastGrandchild/1', n, Grandchild),
+                   t('CastOwn/1', n, Own))).
 
 test(cast_link_to_required_fills_the_default,
      [setup(setup_temp_store(State)),
