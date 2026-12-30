@@ -411,6 +411,18 @@ describe('schema-check-stored-documents', function () {
       expect(r.status, r.text).to.equal(200)
     }
 
+    it('fills the default when a cast makes a property required', async function () {
+      await accepts([cast('Plain', 'size', 'xsd:integer', 9)])
+      expect((await stored('Plain/plain')).size).to.equal(9)
+      expect((await stored('Plain/sized')).size).to.equal(5)
+    })
+
+    it('fills the default when a cast changes the type and makes it required', async function () {
+      await accepts([cast('Plain', 'size', 'xsd:string', 'none')])
+      expect((await stored('Plain/plain')).size).to.equal('none')
+      expect((await stored('Plain/sized')).size).to.equal('5')
+    })
+
     it('fills no default when the property stays optional', async function () {
       await accepts([cast('Plain', 'size', optional('xsd:string'), 'none')])
       expect(await stored('Plain/plain')).to.not.have.property('size')
@@ -421,7 +433,7 @@ describe('schema-check-stored-documents', function () {
       expect(await stored('Plain/plain')).to.not.have.property('size')
     })
 
-    for (const value of [undefined, ['one']]) {
+    for (const value of [undefined, 'one', ['one']]) {
       it(`creates a property with a minimum and the default ${JSON.stringify(value)}`, async function () {
         await accepts([{
           '@type': 'CreateClassProperty',

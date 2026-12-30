@@ -2171,15 +2171,20 @@ create_class_property_default_operation(Class, Property, Type, Default, After, C
         default_prefixes(Prefixes),
         prefix_expand_schema(Value_Type, Prefixes, Value_Type_Atom),
         (   Family = "Optional"
-        ->  Default_List = [Default]
-        ;   Default_List = Default),
+        ->  Default_Values = [Default^^Value_Type_Atom]
+        ;   is_list(Default)
+        ->  maplist({Value_Type_Atom}/[D, D^^Value_Type_Atom]>>true, Default, Default_Values)
+        ;   fitting_default(After, Type, Default, Default_Values)
+        ->  true
+        ;   Default_Values = []
+        ),
         count_solutions(
             (   ask(After,
                     isa(X, Class)),
                 forall(
-                    member(V, Default_List),
+                    member(V, Default_Values),
                     ask(After,
-                        insert(X, Property, V^^Value_Type_Atom))
+                        insert(X, Property, V))
                 )
             ),
             Count
@@ -2195,6 +2200,71 @@ create_class_property_default_operation(Class, Property, Type, Default, After, C
     ;   throw(
             error(
                 not_irrefutable_property_creation(Class,Property,Type)))
+    ).
+
+/*
+ * fitting_default(+After, +Type, +Default, -Values) is semidet.
+ *
+ * The values which a document needs for a property of the type. A default is
+ * one value or a list of values. Fails when the default does not satisfy the
+ * type.
+ */
+fitting_default(After, Type, Default, Values) :-
+    (   is_list(Default)
+    ->  Defaults = Default
+    ;   Defaults = [Default]
+    ),
+    length(Defaults, Count),
+    type_bounds(Type, Min, Max),
+    Min =< Count,
+    Count =< Max,
+    type_class(Type, Class),
+    database_and_default_prefixes(After, Prefixes),
+    prefix_expand_schema(Class, Prefixes, Class_Ex),
+    maplist(default_value(After, Prefixes, Class_Ex), Defaults, Values).
+
+default_value(After, Prefixes, Class, Default, Value) :-
+    (   is_base_type(Class)
+    ->  json_literal(Default, Literal),
+        catch(typecast(Literal, Class, [prefixes(Prefixes)], Value),
+              error(_, _),
+              fail)
+    ;   text(Default),
+        (   enum_from_string_literal(After, Class, Default, Value)
+        ->  true
+        ;   prefix_expand(Default, Prefixes, Value),
+            is_instance(After, Value, Class)
+        )
+    ).
+
+json_literal(Default, Default^^Type) :-
+    (   memberchk(Default, [true, false])
+    ->  global_prefix_expand(xsd:boolean, Type)
+    ;   text(Default)
+    ->  global_prefix_expand(xsd:string, Type)
+    ;   integer(Default)
+    ->  global_prefix_expand(xsd:integer, Type)
+    ;   number(Default)
+    ->  global_prefix_expand(xsd:decimal, Type)
+    ).
+
+/*
+ * A cast has nothing to convert in a document without a value. When the new
+ * type requires one, the default is that value.
+ */
+fill_required_default(Before, After, Class, Property, Type, Default_Or_Error, Count) :-
+    (   memberchk(Default_Or_Error, [default(Default), value(Default)]),
+        \+ type_allows_absence(Type),
+        fitting_default(After, Type, Default, Values)
+    ->  count_solutions(
+            (   distinct(X, ask(Before,
+                                (   isa(X, Class),
+                                    not(t(X, Property, _))))),
+                forall(member(Value, Values),
+                       ask(After, insert(X, Property, Value)))
+            ),
+            Count)
+    ;   Count = 0
     ).
 
 % array_id_key_context_triple expects elements in their elaborated
@@ -2508,8 +2578,10 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                             (   insert(X, Property, Cast)))
                     ))
             ),
-            Count
-        )
+            Cast_Count
+        ),
+        fill_required_default(Before, After, Class, Property, New_Type, Default_or_Error, Filled_Count),
+        Count is Cast_Count + Filled_Count
     ;   % Todo: Array / List
         operation_string(cast_class_property(Class, Property, New_Type, Default_or_Error), Op_String),
         throw(error(not_implemented(Op_String), _))
@@ -4715,6 +4787,15 @@ test(create_property_with_a_minimum_and_no_default,
         _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
         none, Values).
 
+test(create_property_with_a_minimum_and_one_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true(Values == ["d"])
+     ]) :-
+    create_class_property_without_value(
+        _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
+        some("d"), Values).
+
 test(create_property_with_a_default_that_cannot_reach_the_minimum,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
@@ -4764,6 +4845,20 @@ cast_property(Property, Type, Default, Has, Lacks, Child_Lacks) :-
             ['Cast/has', 'Cast/lacks', 'CastChild/lacks'],
             [Has, Lacks, Child_Lacks]).
 
+test(cast_to_required_fills_the_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Property-Type-Default-Expected,
+                    ["n"-"xsd:integer"-9-[5, 9, 9],
+                     "n"-"xsd:string"-"d"-["5", "d", "d"],
+                     "n"-json{'@type':"Cardinality", '@class':"xsd:integer", '@min_cardinality':1}-9-[[5], [9], [9]],
+                     "n"-json{'@type':"Cardinality", '@class':"xsd:integer", '@min_cardinality':1}-[8,9]-[[5], [8,9], [8,9]],
+                     "c"-"Colour"-"green"-[red, green, green]])),
+      true(Values == Expected)
+     ]) :-
+    Values = [_, _, _],
+    apply(cast_property(Property, Type, value(Default)), Values).
+
 test(cast_leaves_a_document_without_a_value_as_it_is,
      [setup(setup_temp_store(State)),
       cleanup(teardown_temp_store(State)),
@@ -4775,6 +4870,13 @@ test(cast_leaves_a_document_without_a_value_as_it_is,
      ]) :-
     Values = [_, _, _],
     apply(cast_property("n", Type, Default), Values).
+
+test(cast_link_to_required_fills_the_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true([Lacks, Child] == ['Other/x', 'Other/x'])
+     ]) :-
+    cast_property("o", "Other", value("Other/x"), _Has, Lacks, Child).
 
 test(garbage_op,
      [setup((setup_temp_store(State),
