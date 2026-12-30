@@ -128,7 +128,7 @@ describe('schema-check-stored-documents', function () {
     },
   }
 
-  const replaceSchema = (cls) => () => document.replace(agent, { schema: cls }).unverified()
+  const replaceSchema = (cls) => () => document.replace(agent, { schema: cls, compress_ids: false }).unverified()
   const deleteClass = (id) => () => document.delete(agent, { query: { graph_type: 'schema', id } }).unverified()
 
   const misfits = {
@@ -297,6 +297,9 @@ describe('schema-check-stored-documents', function () {
     default: value === undefined ? { '@type': 'Error' } : { '@type': 'Default', value },
   })
   const stored = async (id) => (await document.get(agent, { query: { id } })).body
+  // The id of the document that an error of a rebase names, read on the branch that is replayed.
+  const idOnWork = async (id) =>
+    (await document.get(agent, { path: `/api/document/${path}/local/branch/work`, query: { id } })).body['@id']
   // While the schema has this triple, the server checks no document.
   const unchecked = async (write) => {
     const mode = addSchemaTriple('terminusdb://data/Schema', 'rdf:type', 'rdf:nil')
@@ -486,7 +489,7 @@ describe('schema-check-stored-documents', function () {
         const r = await rebase()
         expect(r.status, r.text).to.equal(400)
         expect(r.body['api:error']['@type']).to.equal('api:RebaseSchemaValidationError')
-        expect(r.body['api:error']['api:witness'][0].instance).to.equal('terminusdb:///data/Plain/later')
+        expect(await idOnWork(r.body['api:error']['api:witness'][0].instance)).to.equal('Plain/later')
       })
     })
   })
@@ -680,7 +683,7 @@ describe('schema-check-stored-documents', function () {
       const r = await rebase()
       expect(r.status, r.text).to.equal(400)
       expect(r.body['api:error']['@type']).to.equal('api:RebaseSchemaValidationError')
-      expect(r.body['api:error']['api:witness'][0].instance).to.equal('terminusdb:///data/Plain/work')
+      expect(await idOnWork(r.body['api:error']['api:witness'][0].instance)).to.equal('Plain/work')
     })
 
     it('replays the schema change when every document fits', async function () {
