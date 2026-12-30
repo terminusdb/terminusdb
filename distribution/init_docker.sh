@@ -21,7 +21,12 @@ file_env() {
 file_env 'TERMINUSDB_ADMIN_PASS'
 TERMINUSDB_ADMIN_PASS=${TERMINUSDB_ADMIN_PASS:-root}
 
-if [ ! -d /app/terminusdb/storage/db ]; then
+# Server override order, with the Docker store root as the compatibility fallback.
+db_path="${TERMINUSDB_SERVER_DB_PATH:-${TERMINUSDB_STORE:-/app/terminusdb/storage}/db}"
+
+# `store init` empties a folder that holds no STORAGE_VERSION, so it runs only
+# when there is nothing to lose. A new ext4 volume holds lost+found.
+if [ -z "$(find "$db_path/" -mindepth 1 -maxdepth 1 ! -name lost+found -print -quit 2>/dev/null)" ]; then
     /app/terminusdb/terminusdb store init --key "$TERMINUSDB_ADMIN_PASS"
 fi
 

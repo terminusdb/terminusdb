@@ -22,6 +22,10 @@ on:
         type: string
         default: "4"
 
+env:
+  # Store-compatibility baseline. rc9 cannot create this fixture: it writes outside the mounted folder.
+  TERMINUSDB_STORE_COMPATIBILITY_VERSION: v12.0.9
+
 jobs:
 
   integration_tests_basic:
@@ -87,6 +91,9 @@ jobs:
             -e MOCHA_JOBS=${{ inputs.mocha_jobs }} \
             terminusdb-test:local \
             sh /app/terminusdb/tests/run-docker-tests.sh
+
+      - name: Check where the image keeps its store
+        run: tests/docker-store-path.sh terminusdb/terminusdb-server:local "terminusdb/terminusdb-server:$TERMINUSDB_STORE_COMPATIBILITY_VERSION"
 
       - name: Capture TerminusDB logs
         if: always()
