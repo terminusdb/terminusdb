@@ -45,8 +45,13 @@ needs_migration_validation(Validation_Object) :-
     schema_change_meets_instances(Validation_Object),
     \+ migration_is_weakening(Validation_Object).
 
+% A rebase replays the triples of a migration, not its operations.
 is_migration(Validation_Object) :-
-    get_dict(inside_migration, Validation_Object, true).
+    (   get_dict(inside_migration, Validation_Object, true)
+    ->  true
+    ;   get_dict(replayed_migration, Validation_Object, Operations),
+        \+ all_weakening(Operations)
+    ).
 
 schema_change_meets_instances(Validation_Object) :-
     validation_object{
@@ -78,6 +83,9 @@ migration_is_weakening(Validation_Object) :-
     ground(CI),
     get_dict(migration, CI, Migration_Atom),
     atom_json_dict(Migration_Atom, Operations, [default_tag(json)]),
+    all_weakening(Operations).
+
+all_weakening(Operations) :-
     is_list(Operations),
     migration_list_to_ast_list(Operations, Ast_Operations),
     operations_are_weakening(Ast_Operations).

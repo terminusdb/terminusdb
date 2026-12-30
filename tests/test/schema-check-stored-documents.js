@@ -411,5 +411,49 @@ describe('schema-check-stored-documents', function () {
       expect(r.status, r.text).to.equal(400)
       expect(r.body['api:error']['api:witnesses'][0].instance).to.equal('terminusdb:///data/Plain/plain')
     })
+
+    it('is replayed by a rebase as it was accepted', async function () {
+      const work = `${path}/local/branch/work`
+      await post('branch', { origin: `${path}/local/branch/main` }, work)
+      await accepts([cast('Plain', 'size', 'xsd:integer')])
+      const later = await agent.post(`/api/document/${work}`)
+        .query({ author: 'a', message: 'm' }).send({ '@type': 'Plain', name: 'later' })
+      expect(later.status, later.text).to.equal(200)
+      const r = await agent.post(`/api/rebase/${path}`).send({ author: 'a', rebase_from: work })
+      expect(r.status, r.text).to.equal(200)
+      expect(await stored('Plain/later')).to.not.have.property('size')
+    })
+  })
+
+  describe('rebase', function () {
+    const work = () => `${path}/local/branch/work`
+    const strict = { ...Plain, size: 'xsd:integer' }
+
+    beforeEach(async function () {
+      await post('branch', { origin: `${path}/local/branch/main` }, work())
+      const r = await agent.post(`/api/document/${work()}`)
+        .query({ author: 'a', message: 'm' })
+        .send({ '@type': 'Plain', name: 'work' })
+      expect(r.status).to.equal(200)
+      await document.delete(agent, { query: { id: 'Plain/plain' } })
+      await document.replace(agent, { schema: strict })
+    })
+
+    const rebase = () => agent.post(`/api/rebase/${path}`).send({ author: 'a', rebase_from: work() })
+
+    it('refuses to replay a schema change onto a document that does not fit', async function () {
+      const r = await rebase()
+      expect(r.status, r.text).to.equal(400)
+      expect(r.body['api:error']['@type']).to.equal('api:RebaseSchemaValidationError')
+      expect(r.body['api:error']['api:witness'][0].instance).to.equal('terminusdb:///data/Plain/work')
+    })
+
+    it('replays the schema change when every document fits', async function () {
+      const removed = await agent.delete(`/api/document/${work()}`)
+        .query({ author: 'a', message: 'm', id: 'Plain/work' })
+      expect(removed.status).to.equal(204)
+      const r = await rebase()
+      expect(r.status, r.text).to.equal(200)
+    })
   })
 })

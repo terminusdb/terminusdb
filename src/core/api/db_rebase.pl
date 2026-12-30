@@ -78,26 +78,30 @@ cycle_context(Context, New_Context, New_Transaction_Object, Validation_Object) :
 
     create_context(New_Transaction_Object, New_Context).
 
-make_graph_validation_object_appear_as_changed(Graph_Validation_Object, New_Graph_Validation_Object) :-
-    % TODO actually do a super awesome check to see if the last layer is different and if so set changed to true
-    New_Graph_Validation_Object = Graph_Validation_Object.put(changed, true).
-
-make_validation_object_appear_as_changed(Validation_Object, New_Validation_Object) :-
-    maplist(make_graph_validation_object_appear_as_changed,
+% A replayed commit is already written when it is validated, so its graphs do
+% not show as changed. The replay writes a layer for every graph, also for one
+% which the commit leaves alone, so the triples of the layer have to tell what
+% changed.
+mark_changes_of_commit(Validation_Object, New_Validation_Object) :-
+    maplist(mark_graph_changes,
             Validation_Object.schema_objects,
             Schema_Objects),
-    maplist(make_graph_validation_object_appear_as_changed,
+    maplist(mark_graph_changes,
             Validation_Object.instance_objects,
             Instance_Objects),
-    maplist(make_graph_validation_object_appear_as_changed,
-            Validation_Object.inference_objects,
-            Inference_Objects),
+    New_Validation_Object = (Validation_Object.put(_{ schema_objects: Schema_Objects,
+                                                      instance_objects: Instance_Objects })).
 
-    Objects = _{ instance_objects: Instance_Objects,
-                 schema_objects: Schema_Objects,
-                 inference_objects: Inference_Objects },
-
-    New_Validation_Object = (Validation_Object.put(Objects)).
+% The replay writes triples, so all of them need the check and not only the
+% links between documents.
+mark_graph_changes(Graph, New_Graph) :-
+    (   validation_object_has_layer(Graph),
+        graph_inserts_deletes(Graph.put(changed, true), Inserts, Deletes),
+        Inserts + Deletes > 0
+    ->  Changed = true
+    ;   Changed = false
+    ),
+    New_Graph = Graph.put(_{ changed: Changed, triple_update: true }).
 
 apply_commit_chain(Our_Repo_Context, _Their_Repo_Context, Us_Commit_Uri, _Author, _Auth_Object, _Resolution, [], [], Us_Commit_Uri, Our_Repo_Context, []) :-
     !,
@@ -130,8 +134,12 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
 
     transaction_objects_to_validation_objects([Our_Commit_Transaction], [Our_Commit_Validation_Object_Unchanged]),
 
-    make_validation_object_appear_as_changed(Our_Commit_Validation_Object_Unchanged,
-                                             Our_Commit_Validation_Object),
+    mark_changes_of_commit(Our_Commit_Validation_Object_Unchanged,
+                           Our_Commit_Validation_Object0),
+    (   schema_change_for_commit(Their_Repo_Context, Their_Commit_Id, migration(Operations))
+    ->  Our_Commit_Validation_Object = (Our_Commit_Validation_Object0.put(replayed_migration, Operations))
+    ;   Our_Commit_Validation_Object = Our_Commit_Validation_Object0
+    ),
 
     % validate the branch context
     validate_validation_objects([Our_Commit_Validation_Object], Witnesses),
@@ -1317,6 +1325,50 @@ test(rebase_schema_only_commit_keeps_instance,
     [t(a,b,c),
      t(d,e,f),
      t(j,k,l)] = Triples.
+
+store_without_validation(Descriptor, Goal) :-
+    create_context(Descriptor, commit_info{author:"test",message:"unchecked"}, Context),
+    ask(Context, Goal),
+    query_context_transaction_objects(Context, Transactions),
+    transaction_objects_to_validation_objects(Transactions, Validations),
+    commit_validation_objects(Validations, _).
+
+test(rebase_instance_commit_checks_the_documents_it_writes,
+     [setup((setup_temp_store(State),
+             create_db_with_empty_schema("admin", "foo"))),
+      cleanup(teardown_temp_store(State))
+     ])
+:-
+    % The stored misfit is no concern of a commit which leaves both the schema
+    % and that document alone.
+    Master_Path = "admin/foo",
+    resolve_absolute_string_descriptor(Master_Path, Master_Descriptor),
+    with_test_transaction(Master_Descriptor, C1,
+                          insert_schema_document(C1, _{ '@id' : "Thing",
+                                                        '@type' : "Class",
+                                                        '@key' : _{ '@type' : "Lexical",
+                                                                    '@fields' : ["name"] },
+                                                        name : "xsd:string" })),
+    with_test_transaction(Master_Descriptor, C2,
+                          insert_document(C2, _{ '@type' : "Thing", name : "misfit" }, _)),
+    store_without_validation(Master_Descriptor,
+                             insert('Thing/misfit', '@schema':name, "second"^^xsd:string)),
+
+    Second_Path = "admin/foo/local/branch/second",
+    super_user_authority(Auth),
+    branch_create(system_descriptor{}, Auth, Second_Path, branch(Master_Path), _),
+    resolve_absolute_string_descriptor(Second_Path, Second_Descriptor),
+    with_test_transaction(Master_Descriptor, C3,
+                          insert_document(C3, _{ '@type' : "Thing", name : "main" }, _)),
+    with_test_transaction(Second_Descriptor, C4,
+                          insert_document(C4, _{ '@type' : "Thing", name : "second" }, _)),
+
+    rebase_on_branch(system_descriptor{}, Auth, Second_Path, Master_Path, "rebaser", [], some(_), _, _),
+
+    findall(Id,
+            ask(Second_Descriptor, isa(Id, 'Thing')),
+            Ids),
+    sort(Ids, ['Thing/main', 'Thing/misfit', 'Thing/second']).
 
 test(rebase_conflict,
      [
