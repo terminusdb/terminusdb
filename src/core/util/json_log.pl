@@ -162,8 +162,9 @@ generate_request_id_from_stream(_, _).
 
 % A detached thread can inherit an erased request stream; that is not a request context.
 current_cgi_stream(Stream) :-
-    current_output(Stream),
-    catch(is_cgi_stream(Stream), error(existence_error(stream, _), _), fail).
+    catch((current_output(Stream), is_cgi_stream(Stream)),
+          error(existence_error(stream, _), _),
+          fail).
 
 generate_operation_id(Operation_Id) :-
     (   current_cgi_stream(Stream)
