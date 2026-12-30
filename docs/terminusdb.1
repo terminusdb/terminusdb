@@ -1,5 +1,5 @@
-.\" generated with Ronn-NG/v0.10.1
-.\" http://github.com/apjanke/ronn-ng/tree/0.10.1
+.\" generated with Ronn-NG/v0.9.1
+.\" http://github.com/apjanke/ronn-ng/tree/0.9.1
 .TH "TERMINUSDB" "1" "December 2026" ""
 .SH "NAME"
 \fBterminusdb\fR \- command line interface to the terminusdb Graph DBMS
@@ -1088,9 +1088,9 @@ The most specific branch descriptor, allows you to address a branch other than m
 The descriptor which allows an individual commit to be addressed directly\.
 .P
 For commands that refer to a GRAPH_SPEC, it should be a DB_SPEC (specifying the precise branch if a database) followed by one of:
-.IP "\(bu" 4
+.IP "\[ci]" 4
 \fBDB_SPEC/instance\fR
-.IP "\(bu" 4
+.IP "\[ci]" 4
 \fBDB_SPEC/schema\fR
 .IP "" 0
 .P
@@ -1112,7 +1112,7 @@ Set the number of worker threads to use for \fBterminusdb serve\fR\. Default is 
 Set the transaction retry count\. Default is \fB3\fR\.
 .TP
 \fBTERMINUSDB_MAX_BODY_SIZE\fR
-Set the maximum size in bytes for a non\-streaming HTTP request body\. Endpoints that decompress request bodies apply the limit after decompression\. The Rust server's GraphQL endpoint does not decompress request bodies\. It does not limit endpoints that stream request data directly\. SWI-Prolog 10 does not expose \fBhttp:max_request_size\fR, so the legacy SWI backend cannot apply the reader limit there\. GraphQL subscriptions use the lower of this value and 1048576 bytes (1 MiB)\. Subscription input is buffered under the configured limit before the operation is classified; the subscription ceiling is not a buffering limit\. Default is \fB33554432\fR (32 MiB)\.
+Set the maximum size in bytes for a non\-streaming HTTP request body\. Endpoints that decompress request bodies apply the limit after decompression\. It does not limit endpoints that stream request data directly\. GraphQL subscriptions use the lower of this value and 1048576 bytes (1 MiB)\. A lower configured limit can reject a subscription while it is read; the 1 MiB subscription limit is enforced after the body has been read\. Default is \fB33554432\fR (32 MiB)\.
 .TP
 \fBTERMINUSDB_SERVER_DB_PATH\fR
 Set the location of the storage volume to be used by \fBterminusdb\fR operations\. Can be addressed relative to current path using \fB\./\fR\fIpath\fR\. Default is \fB\./storage/db\fR\.
