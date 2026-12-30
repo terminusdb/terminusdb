@@ -263,6 +263,37 @@ describe('rebase-conflict-resolution', function () {
       expect(await read('other')).to.deep.equal(before)
     })
 
+    it('of a chain gives what the same changes give by hand', async function () {
+      this.timeout(60000)
+      const sized = { ...Item, size: { '@type': 'Optional', '@class': 'xsd:integer' } }
+      const Extra = { '@type': 'Class', '@id': 'Extra', '@key': { '@type': 'Lexical', '@fields': ['name'] }, name: 'xsd:string', of: 'Item' }
+      const chain = [
+        (branch) => write('post', branch, item('2', { kind: 'b' })),
+        (branch) => write('put', branch, sized, inSchema),
+        (branch) => write('post', branch, item('3', { kind: 'a', size: 3 })),
+        (branch) => write('put', branch, item('0', { kind: 'b', size: 1 })),
+        (branch) => write('post', branch, Extra, inSchema),
+        (branch) => write('post', branch, { '@type': 'Extra', name: 'e', of: 'Item/3' }),
+        (branch) => write('delete', branch, ['Item/2']),
+      ]
+      for (const change of chain) await change('other')
+      await write('put', 'main', Kind('a', 'b', 'c'), inSchema)
+      await write('post', 'main', item('4', { kind: 'c' }))
+      await write('delete', 'main', ['Spare'], inSchema)
+      await write('delete', 'main', ['Item/1'])
+      await request(agent.post(`/api/branch/${path}/local/branch/hand`).send({ origin: `${path}/local/branch/main` }))
+      for (const change of chain) await change('hand')
+
+      const r = await onto()
+      expect(r.status, r.text).to.equal(200)
+      expect(r.body['api:rebase_report']).to.have.length(chain.length)
+      const byId = (documents) => Object.fromEntries(documents.map((d) => [d['@id'] || d['@type'], d]))
+      expect(byId(await read('other', inSchema))).to.deep.equal(byId(await read('hand', inSchema)))
+      const documents = byId(await read('other'))
+      expect(documents).to.deep.equal(byId(await read('hand')))
+      expect(Object.keys(documents)).to.have.members(['Item/0', 'Item/3', 'Item/4', 'Extra/e'])
+    })
+
     it('of the schema keeps the documents', async function () {
       await write('delete', 'main', ['Item/1'])
       await write('put', 'main', item('0'))
