@@ -688,29 +688,6 @@ api_error_jsonld_(prefix, error(schema_not_initialized, _), JSON) :-
              'api:error' : _{'@type' : 'api:SchemaNotInitialized'},
              'api:message' : "Schema not initialized. Cannot manage prefixes without an initialized schema."}.
 
-% @-prefixed properties not supported in normal types
-api_error_jsonld_(insert_documents, error(at_prefixed_properties_not_supported(Property, Document), _), JSON) :-
-    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
-                             'api:property' : Property,
-                             'api:document' : Document},
-             'api:message' : Msg}.
-api_error_jsonld_(insert_documents, error(at_prefixed_properties_not_supported(Property), _), JSON) :-
-    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
-                             'api:property' : Property},
-             'api:message' : Msg}.
-api_error_jsonld_(insert_documents, error(invalid_jsondocument_at_id_must_be_iri(Value), _), JSON) :-
-    format(string(Msg), "sys:JSONDocument @id field must be a string IRI (xsd:anyURI). Got: ~w", [Value]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:InvalidJSONDocumentAtId',
-                             'api:value' : Value},
-             'api:message' : Msg}.
 %% DB Exists
 api_error_jsonld_(check_db, error(bad_parameter_value(Param, Expected_Value, Value), _), JSON) :-
     format(string(Msg), "Expected parameter '~s' to have '~q' but found: ~q", [Param, Expected_Value, Value]),
@@ -2215,6 +2192,10 @@ api_error_jsonld_(migration, error(missing_field(Field, Document), _), JSON) :-
                               'api:document' : Document
                             }
             }.
+api_error_jsonld_(migration, error(Reason, Context), JSON) :-
+    functor(Reason, Name, _),
+    memberchk(Name, [unknown_key_in_type, at_prefixed_properties_not_supported]),
+    api_document_error_jsonld(migration, error(Reason, Context), JSON).
 api_error_jsonld_(index, error(handlebars_template_error(Msg, Line, Character)), JSON) :-
     JSON = _{'@type' : 'api:IndexErrorResponse',
              'api:status' : "api:failure",
@@ -2414,6 +2395,7 @@ document_error_type(diff, 'api:DiffErrorResponse').
 document_error_type(apply, 'api:ApplyErrorResponse').
 document_error_type(woql, 'api:WoqlErrorResponse').
 document_error_type(patch, 'api:PatchErrorResponse').
+document_error_type(migration, 'api:MigrationErrorResponse').
 
 :- multifile api_document_error_jsonld/3.
 
@@ -2496,6 +2478,48 @@ api_document_error_jsonld(Type, error(elaboration_stale(Reason), _), JSON) :-
                               'api:reason' : Reason},
              'api:message' : Msg
             }.
+% @-prefixed properties not supported in normal types
+api_document_error_jsonld(Type, error(at_prefixed_properties_not_supported(Property, Document), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
+                             'api:property' : Property,
+                             'api:document' : Document},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(at_prefixed_properties_not_supported(Property), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
+                             'api:property' : Property},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(invalid_jsondocument_at_id_must_be_iri(Value), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "sys:JSONDocument @id field must be a string IRI (xsd:anyURI). Got: ~w", [Value]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:InvalidJSONDocumentAtId',
+                             'api:value' : Value},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(unknown_key_in_type(Key, Family, Keys, Document), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    append(First, [Last], Keys),
+    atomic_list_concat(First, ', ', First_Text),
+    (   First = []
+    ->  Keys_Text = Last
+    ;   format(string(Keys_Text), "~w or ~w", [First_Text, Last])),
+    format(string(Msg), "The type ~w has no key '~w'. Use ~w.", [Family, Key, Keys_Text]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:UnknownKeyInType',
+                             'api:key' : Key,
+                             'api:type' : Family,
+                             'api:known_keys' : Keys,
+                             'api:document' : Document},
+             'api:message' : Msg}.
 api_document_error_jsonld(Type, error(document_access_impossible(Descriptor, Graph_Type, Read_Write), _), JSON) :-
     document_error_type(Type, JSON_Type),
     resolve_absolute_string_descriptor(Descriptor_String, Descriptor),

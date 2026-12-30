@@ -2180,7 +2180,8 @@ json_schema_elaborate_(Type,JSON,Context,Old_Path,Elaborated) :-
     dict_pairs(JSON,_,Pre_Pairs),
     !,
     (   is_type_family(JSON)
-    ->  type_family_id(JSON,Context,Old_Path,ID),
+    ->  check_type_family_keys(Type, Pre_Pairs),
+        type_family_id(JSON,Context,Old_Path,ID),
         Pairs = ['@id'-ID|Pre_Pairs]
     ;   get_dict('@id',JSON,ID)
     ->  Pairs = Pre_Pairs
@@ -2209,6 +2210,29 @@ json_schema_elaborate_(Type,JSON,Context,Old_Path,Elaborated) :-
         PVs),
     dict_pairs(Elaborated,json,PVs),
     check_schema_document_restrictions(Elaborated).
+
+% A key that nothing reads would leave the schema without what it says.
+check_type_family_keys(Family, Pairs) :-
+    (   member(Key-_, Pairs),
+        \+ type_family_key(Key)
+    ->  type_family_own_keys(Family, Keys),
+        throw(error(unknown_key_in_type(Key, Family, Keys), _))
+    ;   true).
+
+type_family_key(Key) :-
+    memberchk(Key, ['@type', '@id', '@class', '@unfold', '@mandatory', '@dimensions',
+                    '@cardinality', '@min_cardinality', '@max_cardinality']).
+
+type_family_own_keys('Cardinality', Keys) :-
+    !,
+    Keys = ['@class', '@cardinality', '@min_cardinality', '@max_cardinality'].
+type_family_own_keys('Set', Keys) :-
+    !,
+    Keys = ['@class', '@cardinality', '@min_cardinality', '@max_cardinality'].
+type_family_own_keys('Array', Keys) :-
+    !,
+    Keys = ['@class', '@dimensions'].
+type_family_own_keys(_, ['@class']).
 
 check_schema_document_restrictions(Elaborated) :-
     global_prefix_expand(sys:subdocument, SubP),

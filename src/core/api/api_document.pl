@@ -682,6 +682,7 @@ known_document_error(prefix_does_not_resolve(_)).
 known_document_error(stored_document_is_not_a_json(_)).
 known_document_error(at_prefixed_properties_not_supported(_)).
 known_document_error(at_prefixed_properties_not_supported(_,_)).
+known_document_error(unknown_key_in_type(_,_,_)).
 known_document_error(invalid_jsondocument_at_id_must_be_iri(_)).
 known_document_error(unable_to_elaborate_schema_document(_)).
 known_document_error(elaboration_stale(_)).
