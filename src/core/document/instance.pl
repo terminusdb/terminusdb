@@ -17,6 +17,7 @@
 
 % performance
 :- use_module(library(apply)).
+:- use_module(library(assoc)).
 :- use_module(library(yall)).
 :- use_module(library(apply_macros)).
 
@@ -627,11 +628,19 @@ refute_object_type(Schema,Validation_Object, Class,S_Id,P_Id,Witness) :-
     instance_layer(Validation_Object, Layer),
     terminus_store:predicate_id(Layer, Predicate_String, P_Id),
     atom_string(Predicate, Predicate_String),
-    (   schema_class_predicate_type(Schema, Class, Predicate, Type)
+    (   schema_class_predicate_type(Schema, Class, Predicate, _)
     ->  terminus_store:id_triple_addition(Layer,S_Id,P_Id,O_Id),
         terminus_store:object_id(Layer,O,O_Id),
         storage_object(O,Object),
-        refute_object_type_(Schema,Type,Validation_Object,Object,Witness)
+        % A subclass can declare an inherited property again, with a narrower
+        % range. A value must fit every declaration.
+        schema_class_predicate_type(Schema, Class, Predicate, Type),
+        (   refute_object_type_(Schema,Type,Validation_Object,Object,Unplaced)
+        *-> true
+        ;   refute_reference(Type,Validation_Object,Layer,O,Unplaced)
+        ),
+        terminus_store:subject_id(Layer, Subject_String, S_Id),
+        placed_witness(Layer, Subject_String, Predicate, Unplaced, Witness)
     ;   terminus_store:id_triple(Layer,S_Id,P_Id,_),
         terminus_store:subject_id(Layer, Subject_String, S_Id),
         atom_string(Subject, Subject_String),
@@ -741,6 +750,35 @@ is_value_of(_Validation_Object, Value, C) :-
 is_value_of(Validation_Object, Value, C) :-
     is_instance(Validation_Object, Value, C).
 
+node_class(Layer, Node, Class) :-
+    rdf_type(Rdf_Type),
+    triple(Layer, Node, Rdf_Type, node(Class_String)),
+    atom_string(Class, Class_String).
+
+/*
+ * placed_witness(+Layer, +Subject, +Predicate, +Witness, -Placed) is det.
+ *
+ * Placed also says which document has the refused value, in which property,
+ * and the class of a node that is refused.
+ */
+placed_witness(Layer, Subject_String, Predicate, Witness, Placed) :-
+    atom_string(Subject, Subject_String),
+    put_dict(_{ subject: Subject, predicate: Predicate }, Witness, Located),
+    (   refused_value(Witness, Value),
+        atom(Value),
+        node_class(Layer, Value, Class)
+    ->  put_dict(actual_class, Located, Class, Placed)
+    ;   Placed = Located
+    ).
+
+refused_value(Witness, Value) :-
+    (   get_dict(instance, Witness, Value)
+    ->  true
+    ;   get_dict(object, Witness, Value)
+    ->  true
+    ;   get_dict(list, Witness, Value)
+    ).
+
 refute_built_in(Validation_Object,Subject,Predicate,Witness) :-
     database_instance(Validation_Object, Instance),
     xrdf_added(Instance,Subject,Predicate,Value),
@@ -815,6 +853,8 @@ refute_instance(Validation_Object, Witness) :-
     database_schema(Validation_Object, Schema),
     subject_changed(Validation_Object, Subject),
     refute_subject(Schema,Validation_Object,Subject,Witness).
+refute_instance(Validation_Object, Witness) :-
+    refute_added_member(Validation_Object, Witness).
 
 /*
  * refute_migration(+Validation_Object, +Concerns, -Witness) is nondet.
@@ -1209,24 +1249,241 @@ was_in_list(Validation_Object, L, O) :-
     was_document(Validation_Object, O),
     triple(Instance, L, Rdf_First, node(O)).
 
-% Generator for: ∀ +(s,p,o). ∃ C,p,o,T. doc(o) ∧ s:C ⇒ range(C,p)=T ∧ o:T
-referential_range_candidate(Validation_Object,C,P,O) :-
-    instance_layer(Validation_Object, Instance),
-    global_prefix_expand(rdf:type, Rdf_Type),
-    validation_object_backlinks(Validation_Object, BackLinks),
-    global_prefix_expand(rdf:'List', Rdf_List),
-    global_prefix_expand(sys:'Array', Sys_Array),
-    % Shared dictionary for predicates would be handy here!
-    distinct(C-P-O,
-             (   (   triple_addition(Instance, S, P, node(O)),
-                     is_document(Validation_Object, O)
-                 ;   member(link(S,P,O), BackLinks),
-                     is_subdocument(Validation_Object, O)
-                 ),
-                 triple(Instance, S, Rdf_Type, node(C_String)),
-                 atom_string(C, C_String),
-                 \+ memberchk(C,[Sys_Array,Rdf_List])
-             )).
+/*
+ * refute_added_reference(+Validation_Object, -Witness) is nondet.
+ *
+ * ∀ +(s,p,o). s:C ∧ range(C,p)=T ⇒ o:T
+ *
+ * A node without a class is left to references_untyped_range/4 and its
+ * companions.
+ */
+refute_added_reference(Validation_Object, Witness) :-
+    instance_layer(Validation_Object, Layer),
+    reference_to_check(Layer, S, P_String, O),
+    node_class(Layer, S, C),
+    \+ is_storage_class(C),
+    atom_string(P, P_String),
+    (   class_predicate_type(Validation_Object, C, P, _)
+    ->  class_predicate_type(Validation_Object, C, P, Type),
+        refute_reference(Type, Validation_Object, Layer, O, Unplaced),
+        placed_witness(Layer, S, P, Unplaced, Witness)
+    ;   O = node(Node),
+        is_document(Validation_Object, Node),
+        Witness = json{ '@type' : unknown_property_for_type,
+                        property : P,
+                        type : C }
+    ).
+
+reference_to_check(Layer, S, P, O) :-
+    triple_addition(Layer, S, P, O),
+    is_unproven(O).
+reference_to_check(Layer, S, P, O) :-
+    % Another class for a node gives the links that it keeps another range.
+    rdf_type(Rdf_Type),
+    triple_removal(Layer, S, Rdf_Type, _),
+    once(triple_addition(Layer, S, Rdf_Type, _)),
+    triple(Layer, S, P, O),
+    \+ atom_string(Rdf_Type, P),
+    \+ triple_addition(Layer, S, P, O),
+    is_unproven(O).
+
+% The class of a node is not proven when a document is read.
+is_unproven(node(_)).
+
+% What a collection or a JSON value is stored as. No schema defines these.
+is_storage_class(Class) :-
+    (   is_list_type(Class)
+    ;   is_array_type(Class)
+    ;   is_json_document_type(Class)
+    ;   is_json_subdocument_type(Class)
+    ),
+    !.
+
+refute_reference(list(C), Validation_Object, Layer, node(List), Witness) :-
+    !,
+    node_class(Layer, List, Class),
+    atom_string(List_Atom, List),
+    (   is_list_type(Class)
+    ->  list_member_to_check(Layer, List, added, Member),
+        refute_value(C, Validation_Object, Layer, Member, Object),
+        Witness = witness{ '@type': list_element_of_wrong_type,
+                           class: C,
+                           object: Object,
+                           list: List_Atom }
+    ;   Witness = witness{ '@type': not_a_valid_list,
+                           class: C,
+                           list: List_Atom }
+    ).
+refute_reference(array(C, _), _Validation_Object, Layer, node(Array), Witness) :-
+    !,
+    node_class(Layer, Array, Class),
+    \+ is_array_type(Class),
+    atom_string(Array_Atom, Array),
+    Witness = witness{ '@type': array_instance_not_of_class,
+                       class: C,
+                       object: Array_Atom }.
+refute_reference(Type, Validation_Object, Layer, O, Witness) :-
+    declared_class(Type, C),
+    refute_value(C, Validation_Object, Layer, O, Object),
+    Witness = witness{ '@type': instance_not_of_class,
+                       class: C,
+                       instance: Object }.
+
+% The class of the values of a property, for each descriptor of
+% schema_type_descriptor/3 that has one.
+declared_class(base_class(C), C).
+declared_class(class(C), C).
+declared_class(enum(C, _), C).
+declared_class(optional(C), C).
+declared_class(set(C), C).
+declared_class(set(C, _, _), C).
+declared_class(cardinality(C, _, _), C).
+declared_class(list(C), C).
+declared_class(array(C, _), C).
+
+/*
+ * refute_value(+Class, +Validation_Object, +Layer, +Stored, -Object) is semidet.
+ *
+ * Object is the value Stored: a node that has another class than Class.
+ */
+refute_value(C, Validation_Object, Layer, Stored, Object) :-
+    \+ is_internal_json_class(C),
+    database_schema(Validation_Object, Schema),
+    \+ is_schema_foreign(Schema, C),
+    refute_stored_value(Stored, C, Schema, Layer),
+    storage_object(Stored, Object).
+
+refute_stored_value(node(Node), C, Schema, _Layer) :-
+    is_schema_enum(Schema, C),
+    !,
+    schema_type_descriptor(Schema, C, enum(C, Members)),
+    atom_string(Member, Node),
+    \+ memberchk(Member, Members).
+refute_stored_value(node(Node), C, Schema, Layer) :-
+    once(node_class(Layer, Node, _)),
+    \+ (   node_class(Layer, Node, Class),
+           schema_class_subsumed(Schema, Class, C)
+       ).
+
+/*
+ * refute_added_member(+Validation_Object, -Witness) is nondet.
+ *
+ * A commit can change an array or a list and not the property that holds it.
+ */
+refute_added_member(Validation_Object, Witness) :-
+    instance_layer(Validation_Object, Layer),
+    global_prefix_expand(sys:value, Sys_Value),
+    triple_addition(Layer, Array, Sys_Value, Member),
+    is_unproven(Member),
+    node_class(Layer, Array, Array_Class),
+    is_array_type(Array_Class),
+    held_collection(Validation_Object, Layer, Array, S, P, array(C, _)),
+    refute_value(C, Validation_Object, Layer, Member, Object),
+    atom_string(Array_Atom, Array),
+    placed_witness(Layer, S, P,
+                   witness{ '@type': array_instance_not_of_class,
+                            class: C,
+                            object: Object,
+                            array: Array_Atom },
+                   Witness).
+refute_added_member(Validation_Object, Witness) :-
+    instance_layer(Validation_Object, Layer),
+    findall(Cell, changed_cell(Layer, Cell), Changed),
+    Changed \= [],
+    sort(Changed, Cells),
+    heads_of_cells(Cells, Layer, Heads),
+    member(List, Heads),
+    held_collection(Validation_Object, Layer, List, S, P, list(C)),
+    list_member_to_check(Layer, List, kept, Member),
+    refute_value(C, Validation_Object, Layer, Member, Object),
+    atom_string(List_Atom, List),
+    placed_witness(Layer, S, P,
+                   witness{ '@type': list_element_of_wrong_type,
+                            class: C,
+                            object: Object,
+                            list: List_Atom },
+                   Witness).
+
+held_collection(Validation_Object, Layer, Collection, S, P, Type) :-
+    triple(Layer, S, P_String, node(Collection)),
+    node_class(Layer, S, S_Class),
+    \+ is_storage_class(S_Class),
+    atom_string(P, P_String),
+    class_predicate_type(Validation_Object, S_Class, P, Type).
+
+% A cell that was in the store, with another member or another cell after it.
+changed_cell(Layer, Cell) :-
+    (   rdf_first(Predicate)
+    ;   rdf_rest(Predicate)
+    ),
+    triple_addition(Layer, Cell, Predicate, _),
+    rdf_type(Rdf_Type),
+    \+ triple_addition(Layer, Cell, Rdf_Type, _).
+
+/*
+ * heads_of_cells(+Cells, +Layer, -Heads) is det.
+ *
+ * Heads are the first cells of the lists that Cells are in. Each cell is seen
+ * once, so many changes in one long list stay in proportion to the list.
+ */
+heads_of_cells(Cells, Layer, Heads) :-
+    empty_assoc(Seen),
+    heads_of_cells(Cells, Layer, Seen, [], Unsorted),
+    sort(Unsorted, Heads).
+
+heads_of_cells([], _Layer, _Seen, Heads, Heads).
+heads_of_cells([Cell|Cells], Layer, Seen, Heads0, Heads) :-
+    (   get_assoc(Cell, Seen, _)
+    ->  heads_of_cells(Cells, Layer, Seen, Heads0, Heads)
+    ;   put_assoc(Cell, Seen, true, Seen1),
+        rdf_rest(Rdf_Rest),
+        findall(Previous, triple(Layer, Previous, Rdf_Rest, node(Cell)), Previous_Cells),
+        append(Previous_Cells, Cells, Next_Cells),
+        (   triple(Layer, _, P, node(Cell)),
+            \+ atom_string(Rdf_Rest, P)
+        ->  Heads1 = [Cell|Heads0]
+        ;   Heads1 = Heads0
+        ),
+        heads_of_cells(Next_Cells, Layer, Seen1, Heads1, Heads)
+    ).
+
+/*
+ * list_member_to_check(+Layer, +Cell, +Arrival, -Member) is nondet.
+ *
+ * Arrival is added when the link to Cell is, so that every member from Cell on
+ * has come to the property. It is kept when only added members have.
+ */
+list_member_to_check(Layer, Cell, Arrival, Member) :-
+    list_member_to_check(Layer, Cell, Arrival, seen(Cell, 1, 1), Member).
+
+list_member_to_check(Layer, Cell, Arrival, _Seen, Member) :-
+    rdf_first(Rdf_First),
+    (   Arrival = added
+    ->  triple(Layer, Cell, Rdf_First, Member)
+    ;   triple_addition(Layer, Cell, Rdf_First, Member)
+    ),
+    is_unproven(Member).
+list_member_to_check(Layer, Cell, Arrival, Seen, Member) :-
+    rdf_rest(Rdf_Rest),
+    once(triple(Layer, Cell, Rdf_Rest, node(Next))),
+    next_in_acyclic_list(Next, Seen, Next_Seen),
+    (   Arrival = kept,
+        \+ triple_addition(Layer, Cell, Rdf_Rest, node(Next))
+    ->  Next_Arrival = kept
+    ;   Next_Arrival = added
+    ),
+    list_member_to_check(Layer, Next, Next_Arrival, Next_Seen, Member).
+
+% Fails when the list comes back to a cell: it keeps one cell to compare with,
+% and moves it on after twice as many steps each time.
+next_in_acyclic_list(Cell, seen(Mark, Steps, Limit), Next_Seen) :-
+    Cell \== Mark,
+    (   Steps =:= Limit
+    ->  Next_Limit is Limit * 2,
+        Next_Seen = seen(Cell, 1, Next_Limit)
+    ;   Next_Steps is Steps + 1,
+        Next_Seen = seen(Mark, Next_Steps, Limit)
+    ).
 
 % Generator for: ∃ s,o,p. +(s,p,o) ∧ ¬ (∃ T. o:T)
 references_untyped_range(Validation_Object,S,P,O) :-
@@ -1339,6 +1596,9 @@ rdf_type(Rdf_Type) :-
 rdf_first(Rdf_First) :-
     global_prefix_expand(rdf:first, Rdf_First).
 
+rdf_rest(Rdf_Rest) :-
+    global_prefix_expand(rdf:rest, Rdf_Rest).
+
 rdf_list(Rdf_List) :-
     global_prefix_expand(rdf:'List', Rdf_List).
 
@@ -1430,8 +1690,9 @@ refute_referential_integrity(Validation_Object,Witness) :-
                       predicate:P,
                       subject:S}.
 refute_referential_integrity(Validation_Object,Witness) :-
-    referential_range_candidate(Validation_Object, C, P, O),
-    refute_range(Validation_Object, C, P, O, Witness).
+    refute_added_reference(Validation_Object, Witness).
+refute_referential_integrity(Validation_Object,Witness) :-
+    refute_added_member(Validation_Object, Witness).
 refute_referential_integrity(Validation_Object,Witness) :-
     references_untyped_range(Validation_Object, S, P, O),
     Witness =
@@ -1457,39 +1718,6 @@ refute_referential_integrity(Validation_Object,Witness) :-
              object: O,
              index: Idx
            }.
-
-refute_range(Validation_Object, C, P, O, Witness) :-
-    (   class_predicate_type(Validation_Object, C, P, T)
-    ->  instance_layer(Validation_Object, Instance),
-        global_prefix_expand(rdf:type, Rdf_Type),
-        triple(Instance, O, Rdf_Type, node(CS)),
-        atom_string(C,CS),
-        do_or_die(extract_base_type(T,Super),
-                  error(unexpected_document_type_encountered(O,P,T,C))),
-        (   \+ class_subsumed(Validation_Object, C, Super)
-        ->  extract_base_type(T, Base),
-            Witness = witness{ '@type': referential_integrity_violation,
-                               instance: O,
-                               actual_class: C,
-                               required_class: Base,
-                               predicate: P
-                             }
-        )
-    ;   Witness =
-        json{ '@type' : unknown_property_for_type,
-              property : P,
-              type : C }
-    ).
-
-extract_base_type(T,C) :-
-    extract_base_type_(T,CS),
-    atom_string(C,CS).
-
-extract_base_type_(class(C),C).
-extract_base_type_(optional(C),C).
-extract_base_type_(set(C),C).
-extract_base_type_(cardinality(C),C).
-extract_base_type_(optional(C),C).
 
 %%%%%%%%%%%%%%%%%%%%%%
 %%  BASETYPES ONLY  %%
@@ -2123,3 +2351,118 @@ test('xsd:unsignedLong rejects values above the u64 bound', []) :-
                         _Reason).
 
 :- end_tests(basetype_literal_validation).
+
+:- begin_tests(reference_check, [concurrent(true)]).
+
+:- use_module(core(util/test_utils)).
+:- use_module(core(document)).
+
+reference_check_schema('
+{ "@base": "terminusdb:///data/",
+  "@schema": "terminusdb:///schema#",
+  "@type": "@context" }
+
+{ "@type" : "Class", "@id" : "Right" }
+
+{ "@type" : "Class", "@id" : "Below", "@inherits" : "Right" }
+
+{ "@type" : "Class", "@id" : "Lower", "@inherits" : "Below" }
+
+{ "@type" : "Class", "@id" : "Wrong" }
+
+{ "@type" : "Class", "@id" : "Holder",
+  "one" : { "@type" : "Optional", "@class" : "Right" },
+  "many" : { "@type" : "Set", "@class" : "Right" },
+  "list" : { "@type" : "List", "@class" : "Right" },
+  "array" : { "@type" : "Array", "@class" : "Right" } }
+').
+
+with_reference_check_store(Desc, State) :-
+    setup_temp_store(State),
+    test_document_label_descriptor(Desc),
+    write_schema(reference_check_schema, Desc),
+    with_test_transaction(
+        Desc, C,
+        forall(member(Class/Name, ['Right'/r, 'Below'/b, 'Lower'/l, 'Wrong'/w]),
+               (   format(string(Id), "~w/~w", [Class, Name]),
+                   insert_document(C, _{ '@type' : Class, '@id' : Id }, _)))).
+
+holder(Desc, Id, Property, Value) :-
+    dict_create(Document, _, ['@type'-"Holder", '@id'-Id, Property-Value]),
+    with_test_transaction(Desc, C, insert_document(C, Document, _)).
+
+refused_holder(Desc, Property, Value, Witness) :-
+    catch((   holder(Desc, "Holder/x", Property, Value),
+              Witness = accepted
+          ),
+          error(schema_check_failure([Witness|_]), _),
+          true).
+
+test(a_link_to_another_class_is_refused_with_its_place,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State))]) :-
+    refused_holder(Desc, one, "Wrong/w", Witness),
+    Expected = witness{ '@type' : instance_not_of_class,
+                        class : 'terminusdb:///schema#Right',
+                        actual_class : 'terminusdb:///schema#Wrong',
+                        instance : 'terminusdb:///data/Wrong/w',
+                        subject : 'terminusdb:///data/Holder/x',
+                        predicate : 'terminusdb:///schema#one' },
+    assertion(Witness = Expected).
+
+test(a_member_of_another_class_is_refused_wherever_it_is,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Property-Type,
+                    [many-instance_not_of_class,
+                     list-list_element_of_wrong_type,
+                     array-array_instance_not_of_class])),
+      Refused == Type]) :-
+    refused_holder(Desc, Property, ["Right/r", "Below/b", "Wrong/w"], Witness),
+    get_dict('@type', Witness, Refused).
+
+test(a_link_to_the_class_or_one_below_it_is_accepted,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Property, [many, list, array]))]) :-
+    holder(Desc, "Holder/x", Property, ["Right/r", "Below/b", "Lower/l"]).
+
+test(a_link_to_no_document_keeps_its_own_witness,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State)),
+      Refused == references_untyped_object]) :-
+    refused_holder(Desc, one, "Right/none", Witness),
+    get_dict('@type', Witness, Refused).
+
+list_cells(Layer, Cells) :-
+    rdf_first(Rdf_First),
+    findall(Cell, triple(Layer, Cell, Rdf_First, _), Cells).
+
+test(every_cell_of_a_long_list_leads_to_its_one_head,
+     [setup(with_reference_check_store(Desc, State)),
+      cleanup(teardown_temp_store(State))]) :-
+    findall("Right/r", between(1, 3000, _), Members),
+    holder(Desc, "Holder/x", list, Members),
+    open_descriptor(Desc, Transaction),
+    instance_layer(Transaction, Layer),
+    list_cells(Layer, Cells),
+    assertion(length(Cells, 3000)),
+    heads_of_cells(Cells, Layer, Heads),
+    assertion(Heads = [_]).
+
+test(a_list_that_comes_back_to_itself_ends) :-
+    Seen = seen(a, 1, 1),
+    Next_Cell = _{ a : b, b : c, c : d, d : b },
+    follow_cells(Next_Cell, a, Seen, 0, Steps),
+    assertion(Steps < 12).
+
+follow_cells(Next_Cell, Cell, Seen, Steps, Total) :-
+    get_dict(Cell, Next_Cell, Next),
+    Steps < 100,
+    (   next_in_acyclic_list(Next, Seen, Next_Seen)
+    ->  Next_Steps is Steps + 1,
+        follow_cells(Next_Cell, Next, Next_Seen, Next_Steps, Total)
+    ;   Total = Steps
+    ).
+
+:- end_tests(reference_check).

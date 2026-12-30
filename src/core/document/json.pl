@@ -9715,7 +9715,9 @@ test(status_update,
                    [
                        witness{'@type':instance_not_of_class,
                                class:'http://somewhere.for.now/schema#Status',
-                               instance:'http://somewhere.for.now/document/Status/inactive'
+                               instance:'http://somewhere.for.now/document/Status/inactive',
+                               subject:'http://somewhere.for.now/document/Object/foo',
+                               predicate:'http://somewhere.for.now/schema#status'
                               }
                    ]),
                _)
