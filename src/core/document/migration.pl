@@ -1573,7 +1573,8 @@ infer_migration(Rule, [Validation], [New_Validation], Meta_Data) :-
     put_dict(_{ migration: Migration }, Commit_Info, Commit_Info0),
     schema_concerns(Before, After, Concerns),
     put_dict(_{commit_info: Commit_Info0, schema_concerns: Concerns}, Validation0, New_Validation),
-    copy_validation_change_status(Validation, New_Validation).
+    copy_validation_change_status(Validation, New_Validation),
+    keep_instance_changes(Validation, New_Validation).
 
 copy_validation_change_status(Old_Validation,New_Validation) :-
     Old_Schemas = (Old_Validation.schema_objects),
@@ -1587,6 +1588,23 @@ copy_validation_change_status(Old_Validation,New_Validation) :-
         ),
         Old_Schemas_Sorted,
         New_Schemas_Sorted
+    ).
+
+% The inferred migration starts from the layers which the transaction has
+% already written, where the documents of that transaction no longer show as a
+% change. They still have to be checked and committed as one.
+keep_instance_changes(Old_Validation, New_Validation) :-
+    [Old_Instance] = Old_Validation.instance_objects,
+    [New_Instance] = New_Validation.instance_objects,
+    keep_graph_change(Old_Instance, New_Instance).
+
+keep_graph_change(Old_Graph, New_Graph) :-
+    (   get_dict(changed, Old_Graph, true),
+        get_dict(changed, New_Graph, false)
+    ->  get_dict(layer_changes, Old_Graph, Layer_Changes),
+        nb_set_dict(changed, New_Graph, true),
+        nb_set_dict(layer_changes, New_Graph, Layer_Changes)
+    ;   true
     ).
 
 infer_weakening_migration(Validations,New_Validations, Meta_Data) :-

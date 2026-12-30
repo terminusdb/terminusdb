@@ -254,6 +254,39 @@ describe('schema-check-stored-documents', function () {
     }])
   })
 
+  for (const optimize of [false, true]) {
+    describe(`one WOQL transaction that changes schema and documents, optimize ${optimize}`, function () {
+      const newClass = [
+        addSchemaTriple('@schema:New', 'rdf:type', 'sys:Class'),
+        addSchemaTriple('@schema:New', '@schema:name', 'xsd:string'),
+      ]
+      const both = (triple) => agent.post(`/api/woql/${path}`).send({
+        commit_info: { author: 'a', message: 'm' },
+        query: { '@type': 'And', and: [...newClass, triple] },
+        optimize,
+      })
+
+      it('refuses a second value for a required property', async function () {
+        const r = await both(addTriple('Plain/plain', '@schema:name', text('second')))
+        expect(r.status, r.text).to.equal(400)
+        expect(r.body['api:error']['api:witnesses'][0]['@type']).to.equal('instance_not_cardinality_one')
+      })
+
+      it('refuses a property that the class does not have', async function () {
+        const r = await both(addTriple('Plain/plain', '@schema:unknown', text('value')))
+        expect(r.status, r.text).to.equal(400)
+        expect(r.body['api:error']['api:witnesses'][0]['@type']).to.equal('invalid_predicate')
+      })
+
+      it('stores a change that fits', async function () {
+        const r = await both(addTriple('Other/linked', '@schema:note', text('added')))
+        expect(r.status, r.text).to.equal(200)
+        const stored = await document.get(agent, { query: { id: 'Other/linked' } })
+        expect(stored.body.note).to.equal('added')
+      })
+    })
+  }
+
   const migrate = (operations) => agent.post(`/api/migration/${path}`)
     .send({ author: 'a', message: 'm', operations })
   const cast = (cls, property, type, value) => ({
