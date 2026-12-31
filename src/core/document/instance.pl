@@ -661,34 +661,8 @@ refute_object_type_(_Schema,base_type(C),_Validation_Object,Object,Witness) :-
     refute_basetype_elt(Object,C,Witness).
 refute_object_type_(_Schema,foreign(_),_,_,_) :-
     fail.
-refute_object_type_(Schema,class(C),Validation_Object,Object,Witness) :-
-    % Skip validation for sys:JSON - internal nodes have their own structure
-    \+ is_internal_json_class(C),
-    % Skip validation for Foreign types - they reference external data
-    \+ is_schema_foreign(Schema, C),
-    \+ is_value_of(Validation_Object,Object,C),
-    Witness = witness{ '@type': instance_not_of_class,
-                       class: C,
-                       instance: Object }.
-refute_object_type_(Schema,set(C),Validation_Object,Object,Witness) :-
-    % Skip validation for sys:JSON - internal nodes have their own structure
-    \+ is_internal_json_class(C),
-    % Skip validation for Foreign types - they reference external data
-    \+ is_schema_foreign(Schema, C),
-    \+ is_value_of(Validation_Object,Object,C),
-    Witness = witness{ '@type': instance_not_of_class,
-                       class: C,
-                       instance: Object }.
-refute_object_type_(Schema,cardinality(C),Validation_Object,Object,Witness) :-
-    % Skip validation for sys:JSON - internal nodes have their own structure
-    \+ is_internal_json_class(C),
-    % Skip validation for Foreign types - they reference external data
-    \+ is_schema_foreign(Schema, C),
-    \+ is_value_of(Validation_Object,Object,C),
-    Witness = witness{ '@type': instance_not_of_class,
-                       class: C,
-                       instance: Object }.
-refute_object_type_(Schema,optional(C),Validation_Object,Object,Witness) :-
+refute_object_type_(Schema,Type,Validation_Object,Object,Witness) :-
+    simple_class_type(Type, C),
     % Skip validation for sys:JSON - internal nodes have their own structure
     \+ is_internal_json_class(C),
     % Skip validation for Foreign types - they reference external data
@@ -743,6 +717,13 @@ refute_object_type_(Schema,table(C),Validation_Object,Object,Witness) :-
                       }
         )
     ).
+
+
+% Bare cardinality/1 does not exist: schema_type_descriptor/3 always carries
+% its bounds.
+simple_class_type(class(C), C).
+simple_class_type(set(C), C).
+simple_class_type(optional(C), C).
 
 % The value of sys:Unit is rdf:nil, a node without a type.
 is_value_of(_Validation_Object, Value, C) :-
