@@ -287,7 +287,7 @@ opt_spec(push,'terminusdb push DB_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -313,7 +313,7 @@ opt_spec(clone,'terminusdb clone URI <DB_SPEC>',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -381,7 +381,7 @@ opt_spec(pull,'terminusdb pull BRANCH_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -413,7 +413,7 @@ opt_spec(fetch,'terminusdb fetch DB_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -2892,18 +2892,20 @@ create_authorization(Opts,Authorization) :-
     option(token(Token), Opts),
     (   var(Token)
     ->  option(user(User), Opts),
-        (   var(User)
-        ->  prompt(_,'Username: '),
-            read_string(user_input, ['\n'], [], _, User)
-        ;   true),
-
         option(password(Password), Opts),
-        (   var(Password)
-        ->  prompt(_,'Password: '),
-            read_string(user_input, ['\n'], [], _, Password)
-        ;   true),
-
-        basic_authorization(User,Password,Authorization)
+        (   var(User),
+            var(Password)
+        ->  Authorization = anonymous
+        ;   (   var(User)
+            ->  prompt(_,'Username: '),
+                read_string(user_input, ['\n'], [], _, User)
+            ;   true),
+            (   var(Password)
+            ->  prompt(_,'Password: '),
+                read_string(user_input, ['\n'], [], _, Password)
+            ;   true),
+            basic_authorization(User,Password,Authorization)
+        )
     ;   token_authorization(Token,Authorization)
     ).
 

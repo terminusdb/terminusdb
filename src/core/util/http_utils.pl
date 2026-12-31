@@ -1,7 +1,8 @@
 :- module(http_utils,[
               basic_authorization/3,
               bearer_authorization/2,
-              token_authorization/2
+              token_authorization/2,
+              authorization_options/3
           ]).
 
 :- use_module(library(base64)).
@@ -16,3 +17,6 @@ bearer_authorization(Token,Authorization) :-
 
 token_authorization(Token,Authorization) :-
     format(string(Authorization), "Token ~s", [Token]).
+
+authorization_options(anonymous, Options, Options) :- !.
+authorization_options(Authorization, Options, [request_header('Authorization'=Authorization)|Options]).
