@@ -1,0 +1,93 @@
+# syntax=docker/dockerfile:1.7
+
+# Build a portable, single-file Linux binary. The SWI-Prolog core is linked
+# into the emulator; foreign libraries are embedded by qsave. glibc remains
+# dynamic because the saved state loads the Rust library with dlopen at runtime,
+# which fully static glibc/musl binaries do not support.
+ARG SWIPL_VERSION=11.0.4
+ARG SWIPL_SHA256=d25db049f58846c5c3faed19501c0c004d13c568ac5b6e1798357efac6690bb6
+
+FROM ubuntu:22.04 AS swipl-static
+ARG SWIPL_VERSION
+ARG SWIPL_SHA256
+ENV LANG=C.UTF-8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  build-essential cmake ninja-build wget curl git ca-certificates pkg-config \
+  m4 libtool automake autoconf clang protobuf-compiler libprotobuf-dev \
+  libgmp-dev libutf8proc-dev zlib1g-dev libssl-dev libpcre2-dev libncurses-dev libossp-uuid-dev \
+  && rm -rf /var/lib/apt/lists/*
+
+# Link the few non-glibc system libraries statically. Removing only the linker
+# symlinks makes cmake and the linker choose the corresponding .a archives.
+RUN rm -f /usr/lib/*/libgmp.so /usr/lib/*/libz.so /usr/lib/*/libssl.so /usr/lib/*/libcrypto.so \
+  /usr/lib/*/libpcre2-8.so /usr/lib/*/libutf8proc.so /usr/lib/*/libossp-uuid.so \
+  /usr/lib/*/libcrypt.so /usr/lib/*/libtinfo.so
+
+WORKDIR /build/src
+RUN wget -q https://www.swi-prolog.org/download/stable/src/swipl-${SWIPL_VERSION}.tar.gz \
+  && echo "${SWIPL_SHA256}  swipl-${SWIPL_VERSION}.tar.gz" | sha256sum -c - \
+  && tar -xzf swipl-${SWIPL_VERSION}.tar.gz
+WORKDIR /build/src/swipl-${SWIPL_VERSION}/build
+RUN cmake -DCMAKE_BUILD_TYPE=Release \
+  -DSWIPL_SHARED_LIB=OFF \
+  -DINSTALL_DOCUMENTATION=OFF \
+  -DINSTALL_QLF=OFF \
+  -DBUILD_TESTING=OFF \
+  -DSWIPL_PACKAGES_ARCHIVE=OFF \
+  -DSWIPL_PACKAGES_ODBC=OFF \
+  -DSWIPL_PACKAGES_BDB=OFF \
+  -DSWIPL_PACKAGES_YAML=OFF \
+  -DSWIPL_PACKAGES_TIPC=OFF \
+  -DSWIPL_PACKAGES_TERM=OFF \
+  -DSWIPL_PACKAGES_GUI=OFF \
+  -DSWIPL_PACKAGES_JAVA=OFF \
+  -DSWIPL_PACKAGES_PYTHON=OFF \
+  -DCMAKE_INSTALL_PREFIX=/opt/swipl-static \
+  -DCMAKE_EXE_LINKER_FLAGS=-rdynamic \
+  -G Ninja .. \
+  && ninja \
+  && ninja install
+
+ENV PATH=/opt/swipl-static/bin:$PATH
+
+# librust is dlopened by the statically linked emulator and resolves PL_* symbols
+# from it. swipl-rs still asks the linker for -lswipl, so replace the real archive
+# with an empty one: this avoids embedding a second inert copy of the Prolog core
+# in librust while leaving PL_* undefined for resolution from the executable.
+RUN libdir=$(swipl --dump-runtime-variables | sed -n 's/^PLLIBDIR="\(.*\)";.*/\1/p') \
+  && mkdir -p "$libdir" \
+  && rm -f "$libdir/libswipl.a" \
+  && ar crs "$libdir/libswipl.a"
+
+FROM swipl-static AS rust-builder
+RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal
+ENV PATH=/root/.cargo/bin:$PATH
+WORKDIR /app/rust
+COPY distribution/Makefile.rust Makefile
+COPY src/rust src/rust/
+RUN DIST=community make
+
+FROM swipl-static AS binary-builder
+ARG TERMINUSDB_GIT_HASH=null
+ARG TERMINUSDB_JWT_ENABLED=true
+ENV TERMINUSDB_GIT_HASH=${TERMINUSDB_GIT_HASH}
+ENV TERMINUSDB_JWT_ENABLED=${TERMINUSDB_JWT_ENABLED}
+WORKDIR /app/terminusdb
+COPY distribution/Makefile.deps Makefile
+RUN make install-tus
+COPY distribution/Makefile.prolog Makefile
+COPY src src/
+COPY --from=rust-builder /app/rust/src/rust/librust.so src/rust/librust.so
+RUN rm -f /usr/bin/objcopy \
+  && strip --strip-debug src/rust/librust.so \
+  && DIST=community make \
+  && smoke=$(mktemp -d /build/smoke.XXXXXX) \
+  && cd "$smoke" \
+  && /app/terminusdb/terminusdb --version \
+  && /app/terminusdb/terminusdb store init \
+  && /app/terminusdb/terminusdb db create smoke \
+  && ldd /app/terminusdb/terminusdb \
+  && ! ldd /app/terminusdb/terminusdb | grep -E 'libswipl|libssl|libcrypto|libpcre|libgmp|libutf8proc|libz\.so'
+
+FROM scratch AS export
+COPY --from=binary-builder /app/terminusdb/terminusdb /terminusdb
