@@ -25,6 +25,32 @@ describe('cli-clone-push-pull', function () {
     await fs.rm(dbPath, { recursive: true, force: true })
   })
 
+  it('clones a public remote database anonymously', async function () {
+    this.timeout(200000)
+    const agent = new Agent().auth()
+    const dbSpec = agent.orgName + '/' + agent.dbName
+    const url = agent.baseUrl + '/' + dbSpec
+
+    const prefixes = {
+      '@base': 'http://example.test/data/',
+      '@schema': 'http://example.test/schema#',
+    }
+    await db.create(agent, { public: true, prefixes })
+    const schema = { '@type': 'Class', '@id': 'Person', name: 'xsd:string' }
+    await document.insert(agent, { schema })
+    await document.insert(agent, { instance: { '@type': 'Person', name: 'bar' } })
+
+    const r = await execEnv(`${util.terminusdbScript()} clone ${url} < /dev/null`)
+    expect(r.stdout).to.match(/^Cloning the remote 'origin'/)
+    expect(r.stdout).to.match(new RegExp(`Database created: ${dbSpec}`))
+
+    const docs = await execEnv(`${util.terminusdbScript()} doc get ${dbSpec} --query '{"@type":"@schema:Person"}'`)
+    expect(docs.stdout).to.include('"name":"bar"')
+
+    await execEnv(`${util.terminusdbScript()} db delete ${dbSpec}`)
+    await db.delete(agent)
+  })
+
   it('fails clone with socket error', async function () {
     const cmd = `${util.terminusdbScript()} clone --user=${util.randomString()} --password=${util.randomString()}`
     const urls = [

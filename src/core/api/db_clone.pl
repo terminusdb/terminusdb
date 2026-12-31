@@ -92,7 +92,7 @@ do_clone_(Auth,Account,DB,Remote,Source, Fetch_Predicate,Meta_Data) :-
 
 clone_(System_DB,Auth,Account,DB,Label,Comment,Public,Remote,Source,Fetch_Predicate,Meta_Data) :-
     % Create DB
-    create_db_unfinalized(System_DB, Auth, Account, DB, Label, Comment, false, Public, _{'@base' : 'http://example.com/', '@schema' : 'http://example.com#'}, Db_Uri),
+    create_db_unfinalized(System_DB, Auth, Account, DB, Label, Comment, false, Public, _{'@base' : 'terminusdb:///data/', '@schema' : 'terminusdb:///schema#'}, Db_Uri),
 
     text_to_string(Account, Account_String),
     text_to_string(DB, DB_String),
