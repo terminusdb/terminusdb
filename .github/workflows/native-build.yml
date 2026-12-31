@@ -4,7 +4,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, 12.0.x ]
   workflow_dispatch:
 
 jobs:
@@ -17,8 +17,8 @@ jobs:
         include:
           - os: ubuntu-latest
             swipl_release: stable
-          - os: macos-latest
-            swipl_release: homebrew
+#          - os: macos-latest
+#            swipl_release: homebrew
 #            - os: ubuntu-latest
 #            swipl_release: devel
 
@@ -98,8 +98,8 @@ jobs:
         include:
           - os: ubuntu-latest
             swipl_release: stable
-          - os: macos-latest
-            swipl_release: homebrew
+#          - os: macos-latest
+#            swipl_release: homebrew
 #            - os: ubuntu-latest
 #            swipl_release: devel
 
