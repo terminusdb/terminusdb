@@ -409,7 +409,6 @@ test(schemaless_apply_insert_modify_delete,
 :- use_module(core(document)).
 :- use_module(core(triple)).
 :- use_module(core(api/api_document)).
-:- use_module(library(json)).
 
 test(patch_resource_insert,
      [setup((setup_temp_store(State),
