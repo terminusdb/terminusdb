@@ -267,7 +267,8 @@ deep_list_diff_(Before,After,Keep,Diff,State,Cost,New_Cost,Options) :-
     ->  Cost_Lower_Bound is Cost + 1,
         cost_bounded(State,Cost_Lower_Bound),
         Cost1 is Cost + 1,
-        deep_list_diff_(Before_Suffix,After_Suffix,Keep,Patch,State,Cost1,New_Cost,Options),
+        deep_list_diff_(Before_Suffix,After_Suffix,Keep,Suffix_Patch,State,Cost1,New_Cost,Options),
+        rest_operation(Suffix_Patch,Patch,Options),
         Diff_Template = json{ '@op' : "CopyList",
                               '@to' : I,
                               '@rest' : Patch },
@@ -281,7 +282,8 @@ deep_list_diff_(Before,After,Keep,Diff,State,Cost,New_Cost,Options) :-
         deep_list_diff_base(Before_Prefix,After_Prefix,Keep,Prefix_Patch,State,Cost1,Cost2,Options),
         Cost3 is Cost2 + 1,
         cost_bounded(State,Cost3),
-        deep_list_diff_(Before_Suffix,After_Suffix,Keep,Suffix_Patch,State,Cost3,New_Cost,Options),
+        deep_list_diff_(Before_Suffix,After_Suffix,Keep,Suffix_Diff,State,Cost3,New_Cost,Options),
+        rest_operation(Suffix_Diff,Suffix_Patch,Options),
         (   is_list(Prefix_Patch)
         ->  Diff = json{ '@op' : "PatchList",
                          '@patch' : Prefix_Patch,
@@ -290,6 +292,20 @@ deep_list_diff_(Before,After,Keep,Diff,State,Cost,New_Cost,Options) :-
             put_dict(json{'@rest' : Suffix_Patch}, Prefix_Patch, Diff)
         )
     ).
+
+% What stands in `@rest` is an operation. A list of patches can only be a whole
+% diff, and a patch with such a list in its `@rest` applies to nothing.
+rest_operation(Patches,Operation,Options) :-
+    is_list(Patches),
+    !,
+    (   option(copy_value(true), Options)
+    ->  Keep = json{ '@op' : "KeepList", '@value' : []}
+    ;   Keep = json{ '@op' : "KeepList" }
+    ),
+    Operation = json{ '@op' : "PatchList",
+                      '@patch' : Patches,
+                      '@rest' : Keep }.
+rest_operation(Operation,Operation,_Options).
 
 hash_terms([], []).
 hash_terms([T|Rest], [H|HashRest]) :-
@@ -695,7 +711,7 @@ test(deep_list_diff_append, []) :-
                            '@op':"SwapList",
                            '@rest':json{'@op':"KeepList"}}}}.
 
-test(deep_list_diff, [blocked('should start working with better list heuristic')]) :-
+test(deep_list_diff, []) :-
 
     Before = json{ '@id' : "Person/Ludwig",
                    '@type' : "Person",
@@ -723,7 +739,8 @@ test(deep_list_diff, [blocked('should start working with better list heuristic')
                 },
 
     simple_diff(Before,After,Patch,[keep(json{})]),
-    Patch = json{addresses:[
+    Patch = json{'@id':"Person/Ludwig",
+                 addresses:[
                      json{address1:json{'@after':"Mölker Bastei 8",
                                         '@before':"Mölker Bastei 7",
                                         '@op':"SwapValue"}}]
@@ -984,5 +1001,13 @@ test(simple_list_diff_strings, []) :-
 							   }
 				 }.
 
+test(diff_of_a_reordered_list_applies,
+     [forall(member(Before-After,
+                    [["a","b","c"]-["c","b","a"],
+                     ["a","b","c","d"]-["d","b","c","a"],
+                     ["x","a","y"]-["x","b","z"]])),
+      Result == success(json{l:After})]) :-
+    simple_diff(json{l:Before},json{l:After},Diff,[keep(json{})]),
+    simple_patch(Diff,json{l:Before},Result,[]).
 
 :- end_tests(simple_diff).

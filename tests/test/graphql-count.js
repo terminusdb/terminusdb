@@ -228,6 +228,20 @@ describe('GraphQL _count', function () {
         expect(error.message).to.include('_count requires exactly one model filter argument')
       }
     })
+
+    it('returns a GraphQL error when a nested filter object is empty', async function () {
+      const COUNT_QUERY = gql`
+        query CountQuery {
+          _count(Person: { city: {} })
+        }
+      `
+      try {
+        await client.query({ query: COUNT_QUERY })
+        expect.fail('Should have thrown an error')
+      } catch (error) {
+        expect(error.message).to.include('A filter operation object is empty or has a null value')
+      }
+    })
   })
 
   describe('count combined with regular queries', function () {

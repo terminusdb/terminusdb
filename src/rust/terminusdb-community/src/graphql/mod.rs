@@ -315,6 +315,44 @@ fn parse_graphql_request(buf: &[u8]) -> Result<GraphQLRequest, serde_json::Error
     ))
 }
 
+/// The type of the operation that a request selects. Anything ambiguous is
+/// `None`, which callers treat as a mutation because execution then needs
+/// write access even when Juniper later refuses the document.
+fn selected_operation_type(
+    document: &[Definition<'_, DefaultScalarValue>],
+    operation_name: Option<&str>,
+) -> Option<juniper::OperationType> {
+    let mut first_type = None;
+    let mut operation_count = 0;
+    for definition in document {
+        if let Definition::Operation(operation) = definition {
+            operation_count += 1;
+            if operation_count == 1 {
+                first_type = Some(operation.item.operation_type.clone());
+            }
+            if let Some(expected_name) = operation_name {
+                if operation.item.name.as_ref().map(|name| name.item) == Some(expected_name) {
+                    return Some(operation.item.operation_type.clone());
+                }
+            }
+        }
+    }
+
+    if operation_name.is_none() && operation_count == 1 {
+        first_type
+    } else {
+        None
+    }
+}
+
+fn operation_type_name(operation_type: juniper::OperationType) -> &'static str {
+    match operation_type {
+        juniper::OperationType::Query => "query",
+        juniper::OperationType::Mutation => "mutation",
+        juniper::OperationType::Subscription => "subscription",
+    }
+}
+
 /// Serialize a GraphQL response, post-processing number markers.
 fn serialize_graphql_response(response: &GraphQLResponse) -> Result<String, serde_json::Error> {
     let json = serde_json::to_string(response)?;
@@ -524,18 +562,17 @@ predicates! {
         if method.name() == "get" {
             if let Ok(json_val) = serde_json::from_slice::<serde_json::Value>(&buf) {
                 if let Some(query_str) = json_val.get("query").and_then(|v| v.as_str()) {
+                    let operation_name = json_val.get("operationName").and_then(|v| v.as_str());
                     let root_node = get_or_create_subscription_root_node(&type_collection);
                     let source = Box::new(query_str.to_string());
                     if let Ok(document) = parse_document_source::<DefaultScalarValue>(&source, &root_node.schema) {
-                        for def in &document {
-                            if let Definition::Operation(op) = def {
-                                if op.item.operation_type == juniper::OperationType::Mutation {
-                                    let error_response = r#"{"errors":[{"message":"Mutations are not allowed via GET. Use POST instead."}]}"#;
-                                    is_error_term.unify(true)?;
-                                    return response_term.unify(error_response.to_string());
-                                }
-                                break;
-                            }
+                        if matches!(
+                            selected_operation_type(&document, operation_name),
+                            Some(juniper::OperationType::Mutation)
+                        ) {
+                            let error_response = r#"{"errors":[{"message":"Mutations are not allowed via GET. Use POST instead."}]}"#;
+                            is_error_term.unify(true)?;
+                            return response_term.unify(error_response.to_string());
                         }
                     }
                 }
@@ -577,21 +614,10 @@ predicates! {
             }
         };
 
-        // Find the first operation definition and return its type.
-        // If no operation is found, default to mutation.
-        for def in &document {
-            if let Definition::Operation(op) = def {
-                let op_type = match op.item.operation_type {
-                    juniper::OperationType::Query => "query",
-                    juniper::OperationType::Mutation => "mutation",
-                    juniper::OperationType::Subscription => "subscription",
-                };
-                return operation_type_term.unify(Atom::new(op_type));
-            }
-        }
-
-        // No operation found: default to mutation
-        operation_type_term.unify(Atom::new("mutation"))
+        let op_type = selected_operation_type(&document, None)
+            .map(operation_type_name)
+            .unwrap_or("mutation");
+        operation_type_term.unify(Atom::new(op_type))
     }
 
     /// get_operation_type_from_body(+GraphqlContext, +BodyString, -OperationType)
@@ -607,10 +633,15 @@ predicates! {
         let body: String = body_string_term.get_ex()?;
 
         // Parse JSON body with serde_json — much faster than Prolog json_read_dict.
-        let query_string: String = match serde_json::from_str::<serde_json::Value>(&body) {
+        let (query_string, operation_name): (String, Option<String>) = match serde_json::from_str::<serde_json::Value>(&body) {
             Ok(json) => {
                 match json.get("query").and_then(|v| v.as_str()) {
-                    Some(q) => q.to_string(),
+                    Some(q) => (
+                        q.to_string(),
+                        json.get("operationName")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                    ),
                     None => return operation_type_term.unify(Atom::new("mutation")),
                 }
             }
@@ -624,18 +655,10 @@ predicates! {
             Err(_) => return operation_type_term.unify(Atom::new("mutation")),
         };
 
-        for def in &document {
-            if let Definition::Operation(op) = def {
-                let op_type = match op.item.operation_type {
-                    juniper::OperationType::Query => "query",
-                    juniper::OperationType::Mutation => "mutation",
-                    juniper::OperationType::Subscription => "subscription",
-                };
-                return operation_type_term.unify(Atom::new(op_type));
-            }
-        }
-
-        operation_type_term.unify(Atom::new("mutation"))
+        let op_type = selected_operation_type(&document, operation_name.as_deref())
+            .map(operation_type_name)
+            .unwrap_or("mutation");
+        operation_type_term.unify(Atom::new(op_type))
     }
 
     #[module("$graphql")]

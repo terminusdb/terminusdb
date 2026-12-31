@@ -410,6 +410,84 @@ describe('GraphQL', function () {
       ])
     })
 
+    it('returns a GraphQL error when a nested filter object is empty', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const query = 'query { Person(filter: {name: {}}) { name } }'
+
+      const res = await agent.post(graphqlPath).send({ query })
+
+      expect(res.status).to.equal(200)
+      expect(res.body.errors[0].message).to.equal(
+        'A filter operation object is empty or has a null value; provide a value for every variable used in the filter',
+      )
+    })
+
+    it('returns a GraphQL error when a nullable filter variable is omitted', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const query = 'query PersonByName($name: String) { Person(filter: {name: {eq: $name}}) { name } }'
+
+      const res = await agent.post(graphqlPath).send({ query, variables: {} })
+
+      expect(res.status).to.equal(200)
+      expect(res.body.errors[0].message).to.equal(
+        'A filter operation object is empty or has a null value; provide a value for every variable used in the filter',
+      )
+    })
+
+    it('returns a GraphQL error when one filter operation variable is omitted', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const query = 'query PersonByName($name: String) { Person(filter: {name: {eq: $name, ne: "x"}}) { name } }'
+
+      const res = await agent.post(graphqlPath).send({ query, variables: {} })
+
+      expect(res.status).to.equal(200)
+      expect(res.body.errors[0].message).to.equal(
+        'A filter operation object is empty or has a null value; provide a value for every variable used in the filter',
+      )
+    })
+
+    it('keeps an empty nested object filter as an existence filter', async function () {
+      const EXISTENCE_QUERY = gql`
+ query PersonQuery {
+    Person(filter: {friend: {someHave: {}}}) {
+        name
+    }
+}`
+      const result = await client.query({ query: EXISTENCE_QUERY })
+
+      expect(result.data.Person).to.have.deep.members([
+        { name: 'Aristotle' },
+        { name: 'Plato' },
+        { name: 'Socrates' },
+        { name: 'Immanuel Kant' },
+        { name: 'Kurt Gödel' },
+      ])
+    })
+
+    it('returns a GraphQL error for an invalid filter regular expression', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const query = 'query { Person(filter: {name: {regex: "["}}) { name } }'
+
+      const res = await agent.post(graphqlPath).send({ query })
+
+      expect(res.status).to.equal(200)
+      expect(res.body.errors[0].message).to.equal(
+        'A filter regular expression is invalid or too large',
+      )
+    })
+
+    it('returns a GraphQL error when a filter uses both _id and _ids', async function () {
+      const graphqlPath = api.path.graphQL({ dbName: agent.dbName, orgName: agent.orgName })
+      const query = 'query { Person(filter: {_id: "Person/Socrates", _ids: ["Person/Plato"]}) { name } }'
+
+      const res = await agent.post(graphqlPath).send({ query })
+
+      expect(res.status).to.equal(200)
+      expect(res.body.errors[0].message).to.equal(
+        'A filter must not specify \'_id\' and \'_ids\' simultaneously',
+      )
+    })
+
     it('graphql order by stringy num', async function () {
       const INTEGER_QUERY = gql`
  query IntegerQuery {
@@ -2919,6 +2997,60 @@ query EverythingQuery {
       expect(res.status).to.equal(403)
     })
 
+    it('rejects read-only user selected mutation via GET with 403', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query Safe { __typename } mutation Selected { __typename }')
+      const res = await fetch(
+        `${readOnlyAgent.baseUrl}${graphqlPath}?query=${query}&operationName=Selected`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: readOnlyAuth,
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(403)
+    })
+
+    it('allows read-only user selected query via GET', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query Safe { __typename } mutation Selected { __typename }')
+      const res = await fetch(
+        `${readOnlyAgent.baseUrl}${graphqlPath}?query=${query}&operationName=Safe`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: readOnlyAuth,
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors, JSON.stringify(body.errors)).to.be.undefined
+      expect(body.data.__typename).to.be.a('string')
+    })
+
+    it('rejects read-only user selected mutation via POST with 403', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const res = await fetch(`${readOnlyAgent.baseUrl}${graphqlPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: readOnlyAuth,
+        },
+        body: JSON.stringify({
+          query: 'query Safe { __typename } mutation Selected { __typename }',
+          operationName: 'Selected',
+        }),
+      })
+
+      expect(res.status).to.equal(403)
+    })
+
     // --- Write user without meta_read tests ---
 
     it('allows write-no-meta user GraphQL mutation via POST', async function () {
@@ -2989,6 +3121,167 @@ query EverythingQuery {
       expect(res.status).to.equal(200)
       const body = await res.json()
       expect(body.data.Person).to.be.an('array')
+    })
+  })
+
+  describe('GET request parameters', function () {
+    it('passes variables to the query', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query PersonByName($name: String) { Person(filter: {name: {eq: $name}}) { name } }')
+      const variables = encodeURIComponent(JSON.stringify({ name: 'Plato' }))
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}&variables=${variables}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors, JSON.stringify(body.errors)).to.be.undefined
+      expect(body.data.Person).to.deep.equal([{ name: 'Plato' }])
+    })
+
+    it('preserves decimal precision in variables', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query DecimalProbe($value: BigFloat) { MyBigFloat(filter: {bigfloat: {eq: $value}}) { bigfloat } }')
+      const variables = encodeURIComponent('{"value":0.01234567890123456789}')
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}&variables=${variables}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      expect(await res.text()).to.include('"bigfloat":0.01234567890123456789')
+    })
+
+    it('passes non-ASCII variables to the query', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query PersonByName($name: String) { Person(filter: {name: {eq: $name}}) { name } }')
+      const variables = encodeURIComponent(JSON.stringify({ name: 'Kurt Gödel' }))
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}&variables=${variables}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors, JSON.stringify(body.errors)).to.be.undefined
+      expect(body.data.Person).to.deep.equal([{ name: 'Kurt Gödel' }])
+    })
+
+    it('returns a bad request error for malformed variables JSON', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query PersonByName($name: String) { Person(filter: {name: {eq: $name}}) { name } }')
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}&variables=%7B%22n%22%3A1`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(400)
+      const body = await res.json()
+      expect(body.errors[0].message).to.equal('Malformed JSON in request body')
+    })
+
+    it('returns a GraphQL error when a needed filter variable is omitted', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query PersonByName($name: String) { Person(filter: {name: {eq: $name}}) { name } }')
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors[0].message).to.equal(
+        'A filter operation object is empty or has a null value; provide a value for every variable used in the filter',
+      )
+    })
+
+    it('returns a GraphQL parse error for malformed source', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=Person`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.data).to.be.undefined
+      expect(body.errors[0].message).to.include('Unexpected "Person"')
+    })
+
+    it('rejects a mutation through GET', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('mutation { Person { name } }')
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors[0].message).to.equal('Mutations are not allowed via GET. Use POST instead.')
+    })
+
+    it('passes operationName to the query', async function () {
+      const graphqlPath = `/api/graphql/${agent.orgName}/${agent.dbName}`
+      const query = encodeURIComponent('query Plato { Person(filter: {name: {eq: "Plato"}}) { name } } query Socrates { Person(filter: {name: {eq: "Socrates"}}) { name } }')
+      const res = await fetch(
+        `${agent.baseUrl}${graphqlPath}?query=${query}&operationName=Socrates`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: util.authorizationHeader(agent),
+            Accept: 'application/json',
+          },
+        },
+      )
+
+      expect(res.status).to.equal(200)
+      const body = await res.json()
+      expect(body.errors, JSON.stringify(body.errors)).to.be.undefined
+      expect(body.data.Person).to.deep.equal([{ name: 'Socrates' }])
     })
   })
 
