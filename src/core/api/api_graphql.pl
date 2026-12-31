@@ -107,7 +107,7 @@ get_or_create_graphql_context(Transaction, Graphql_Context) :-
 %  When true (default), document IDs in responses are compact (prefixed).
 %  When false, full IRIs are returned. This affects _id field resolution
 %  and mutation result IDs (_insertDocuments, _replaceDocuments, _deleteDocuments).
-handle_graphql_request(System_DB, Auth, _Method, Path_Atom, Input_Stream, Response, _Content_Type, Content_Length, New_Data_Version, Transaction_Meta_Data, Compress_Ids) :-
+handle_graphql_request(System_DB, Auth, Method, Path_Atom, Input_Stream, Response, _Content_Type, Content_Length, New_Data_Version, Transaction_Meta_Data, Compress_Ids) :-
     atom_string(Path_Atom, Path),
     (   Path == ""
     ->  throw(error(no_graphql_path_given, _))
@@ -125,12 +125,10 @@ handle_graphql_request(System_DB, Auth, _Method, Path_Atom, Input_Stream, Respon
         read_body_string(Input_Stream, Content_Length, BodyString),
         (   catch('$graphql':get_operation_type_from_body(Graphql_Context, BodyString, OperationType), _, fail)
         ->  (   OperationType == mutation
-            ->  assert_write_access(System_DB, Auth, Desc, filter{type: instance}),
-                Effective_Method = post
-            ;   Effective_Method = get
+            ->  assert_write_access(System_DB, Auth, Desc, filter{type: instance})
+            ;   true
             )
-        ;   assert_write_access(System_DB, Auth, Desc, filter{type: instance}),
-            Effective_Method = post
+        ;   assert_write_access(System_DB, Auth, Desc, filter{type: instance})
         ),
 
         %% Re-open the body as a stream for handle_request to consume.
@@ -142,7 +140,7 @@ handle_graphql_request(System_DB, Auth, _Method, Path_Atom, Input_Stream, Respon
                 create_context(Transaction, Commit_Info, C),
                 catch(
                     with_transaction(C,
-                                     (   '$graphql':handle_request(Effective_Method, Graphql_Context, System_DB, Meta_DB, Commit_DB, Transaction, Auth, BodyLength, BodyIn, ResponseRaw, Is_Error, Author, Message, Compress_Ids),
+                                     (   '$graphql':handle_request(Method, Graphql_Context, System_DB, Meta_DB, Commit_DB, Transaction, Auth, BodyLength, BodyIn, ResponseRaw, Is_Error, Author, Message, Compress_Ids),
                                          die_if(Is_Error = true,
                                                 response(ResponseRaw)),
                                          (   var(Author)
