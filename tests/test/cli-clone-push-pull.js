@@ -1,6 +1,7 @@
 const fs = require('fs/promises')
 const path = require('path')
 const exec = require('util').promisify(require('child_process').exec)
+const { spawn } = require('child_process')
 const process = require('process')
 const { expect } = require('chai')
 const { Agent, db, document, util } = require('../lib')
@@ -49,6 +50,46 @@ describe('cli-clone-push-pull', function () {
 
     await execEnv(`${util.terminusdbScript()} db delete ${dbSpec}`)
     await db.delete(agent)
+  })
+
+  it('exits on interrupt while prompting for a password', async function () {
+    this.timeout(10000)
+    const child = spawn(util.terminusdbScript(), [
+      'clone',
+      '--user=someuser',
+      'http://localhost:65535/' + util.randomString(),
+    ], { env: envs })
+
+    let stdout = ''
+    let stderr = ''
+    let interrupt
+    child.stdout.on('data', (data) => {
+      stdout += data
+      if (!interrupt && stdout.includes('Cloning the remote')) {
+        interrupt = setTimeout(() => child.kill('SIGINT'), 100)
+      }
+    })
+    child.stderr.on('data', (data) => { stderr += data })
+
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        child.kill('SIGKILL')
+        reject(new Error('clone did not exit after SIGINT'))
+      }, 4000)
+
+      child.on('error', reject)
+      child.on('close', (code) => {
+        clearTimeout(interrupt)
+        clearTimeout(timeout)
+        try {
+          expect(code).to.equal(130)
+          expect(stderr).to.not.include('Action (h for help)')
+          resolve()
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
   })
 
   it('fails clone with socket error', async function () {

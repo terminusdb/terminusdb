@@ -80,6 +80,7 @@ cli_toplevel :-
     % serve's --port/--store envs must land before update_system_graphs
     % opens (and tables) db_path.
     apply_serve_env_defaults(Argv),
+    initialise_signals,
     (   store_free_invocation(Argv)
     ->  true
     ;   catch_with_backtrace(
@@ -102,6 +103,8 @@ cli_toplevel :-
             ->  halt(0)
             ;   Exception = error(rust_io_error('WriteZero',_),_)
             ->  halt(0)
+            ;   Exception = error(signal(int, _), _)
+            ->  halt(130)
             ;   Exception = error(Error,context(prolog_stack(Stack),_)),
                 print_prolog_backtrace(user_error, Stack)
             ->  format(user_error, "~NError: ~q~n~n", [Error]),
@@ -2933,8 +2936,11 @@ api_report_errors(API,Goal) :-
     catch_with_backtrace(
         Goal,
         Error,
-        do_or_die(api_error_cli(API,Error),
-                  Error)
+        (   Error = error(signal(_, _), _)
+        ->  throw(Error)
+        ;   do_or_die(api_error_cli(API,Error),
+                      Error)
+        )
     ).
 
 api_error_cli(API, Error) :-
@@ -2974,10 +2980,8 @@ initialise_signals :-
     (   current_prolog_flag(unix, true)
     ->  on_signal(hup, _, shutdown_signal),
         on_signal(term, _, shutdown_signal),
-        on_signal(int, _, shutdown_signal)
+        on_signal(int, _, throw)
     ;   true).
-
-:- initialise_signals.
 
 shutdown_signal(_Signal) :-
     thread_send_message(main, stop).
