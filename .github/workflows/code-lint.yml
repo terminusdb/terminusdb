@@ -16,7 +16,7 @@ jobs:
 
   swipl:
     name: SWI-Prolog
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -57,7 +57,7 @@ jobs:
 
   clippy:
     name: Rust Clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository

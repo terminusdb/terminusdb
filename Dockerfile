@@ -2,7 +2,7 @@
 
 # Community-only Docker build.
 # Set the swipl version by argument (see Makefile for the default!)
-ARG SWIPL_VERSION=10.0.2
+ARG SWIPL_VERSION=11.0.2
 ARG SKIP_TESTS=false
 
 # Minimal SWI-Prolog
@@ -43,7 +43,8 @@ COPY src/rust src/rust/
 FROM rust_builder_base AS rust_builder
 ARG CARGO_NET_GIT_FETCH_WITH_CLI=true
 ARG SKIP_TESTS=false
-RUN make DIST=community && ([ "$SKIP_TESTS" = "true" ] || (cd src/rust && cargo swipl test --release))
+# Pass DIST in the environment: a make command-line variable enters MAKEFLAGS and breaks nested cargo/jemalloc make.
+RUN DIST=community make && ([ "$SKIP_TESTS" = "true" ] || (cd src/rust && cargo swipl test --release))
 
 # Copy the packs and dylib. Prepare to build the Prolog code.
 FROM pack_installer AS base
@@ -69,7 +70,7 @@ FROM base AS base_community
 ARG SKIP_TESTS=false
 COPY --from=rust_builder /app/rust/src/rust/librust.so src/rust/
 RUN set -eux; \
-    make DIST=community; \
+    DIST=community make; \
     [ "$SKIP_TESTS" = "true" ] || make test
 
 FROM swipl_minimal AS min_community
