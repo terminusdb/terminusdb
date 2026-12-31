@@ -9,7 +9,7 @@ on:
       - 'docs/terminusdb.1.ronn.template'      
       - 'Makefile'            
   pull_request:
-    branches: [ main ]
+    branches: [ main, 12.0.x ]
     paths:
       - '.github/workflows/docs-generate.yml'
     
