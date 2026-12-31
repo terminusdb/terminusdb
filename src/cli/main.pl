@@ -658,7 +658,13 @@ opt_spec(log,'terminusdb log DB_SPEC',
            longflags([verbose]),
            shortflags([v]),
            default(false),
-           help('Give back additional information on commits')]
+           help('Give back additional information on commits')],
+          [opt(diff),
+           type(boolean),
+           longflags([diff]),
+           shortflags([d]),
+           default(false),
+           help('include the document diff of each commit')]
          ]).
 opt_spec(history,'terminusdb history DB_SPEC',
          'Get the history for a given document by id in DB_SPEC.',
@@ -709,7 +715,13 @@ opt_spec(history,'terminusdb history DB_SPEC',
            longflags([verbose]),
            shortflags([v]),
            default(false),
-           help('give back schema update information')]
+           help('give back schema update information')],
+          [opt(diff),
+           type(boolean),
+           longflags([diff]),
+           shortflags([d]),
+           default(false),
+           help('include the document diff of each history entry')]
          ]).
 opt_spec('enrich-history','terminusdb enrich-history DB_SPEC',
          'Enrich legacy commits with document change tracking metadata. Required before using fast=true on the history endpoint.',

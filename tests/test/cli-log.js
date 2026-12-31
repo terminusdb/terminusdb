@@ -168,5 +168,71 @@ describe('cli-log', function () {
 
       await execEnv(`${util.terminusdbScript()} db delete ${db}`)
     })
+    it('includes document diffs in the log with --diff', async function () {
+      const db = `admin/${util.randomString()}`
+      await execEnv(`${util.terminusdbScript()} db create ${db}`)
+      const schema = {
+        '@id': 'Thing',
+        '@type': 'Class',
+        negativeInteger: 'xsd:negativeInteger',
+      }
+      await execEnv(`${util.terminusdbScript()} doc insert ${db} -g schema --data='${JSON.stringify(schema)}'`)
+
+      const id = `Thing/${util.randomString()}`
+      await execEnv(`${util.terminusdbScript()} doc insert ${db} --data='${JSON.stringify({ '@id': id, negativeInteger: -88 })}'`)
+      await execEnv(`${util.terminusdbScript()} doc replace ${db} --data='${JSON.stringify({ '@id': id, negativeInteger: -89 })}'`)
+
+      const r = await execEnv(`${util.terminusdbScript()} log ${db} -j -c 2 --diff`)
+      const log = JSON.parse(r.stdout)
+      expect(log.length).to.equal(2)
+
+      const update = log[0]
+      expect(update.diff).to.be.an('array').with.lengthOf(1)
+      expect(update.diff[0]['@id']).to.equal(id)
+      expect(update.diff[0].negativeInteger['@op']).to.equal('SwapValue')
+      expect(update.diff[0].negativeInteger['@before']).to.equal(-88)
+      expect(update.diff[0].negativeInteger['@after']).to.equal(-89)
+
+      const insert = log[1]
+      expect(insert.diff).to.be.an('array').with.lengthOf(1)
+      expect(insert.diff[0]['@op']).to.equal('Insert')
+      expect(insert.diff[0]['@insert']['@id']).to.equal(id)
+
+      const human = await execEnv(`${util.terminusdbScript()} log ${db} -c 1 --diff`)
+      expect(human.stdout).to.include('Diff:')
+      expect(human.stdout).to.include('SwapValue')
+
+      await execEnv(`${util.terminusdbScript()} db delete ${db}`)
+    })
+
+    it('includes document diffs in the history with --diff', async function () {
+      const db = `admin/${util.randomString()}`
+      await execEnv(`${util.terminusdbScript()} db create ${db}`)
+      const schema = {
+        '@id': 'Thing',
+        '@type': 'Class',
+        negativeInteger: 'xsd:negativeInteger',
+      }
+      await execEnv(`${util.terminusdbScript()} doc insert ${db} -g schema --data='${JSON.stringify(schema)}'`)
+
+      const id = `Thing/${util.randomString()}`
+      await execEnv(`${util.terminusdbScript()} doc insert ${db} --data='${JSON.stringify({ '@id': id, negativeInteger: -88 })}'`)
+      await execEnv(`${util.terminusdbScript()} doc replace ${db} --data='${JSON.stringify({ '@id': id, negativeInteger: -89 })}'`)
+
+      const r = await execEnv(`${util.terminusdbScript()} history ${db} -i '${id}' -j --diff`)
+      const history = JSON.parse(r.stdout)
+      expect(history.length).to.equal(2)
+
+      expect(history[0].diff.negativeInteger['@op']).to.equal('SwapValue')
+      expect(history[0].diff.negativeInteger['@before']).to.equal(-88)
+      expect(history[0].diff.negativeInteger['@after']).to.equal(-89)
+      expect(history[1].diff['@op']).to.equal('Insert')
+
+      const human = await execEnv(`${util.terminusdbScript()} history ${db} -i '${id}' --diff`)
+      expect(human.stdout).to.include('Diff:')
+      expect(human.stdout).to.include('SwapValue')
+
+      await execEnv(`${util.terminusdbScript()} db delete ${db}`)
+    })
   })
 })
