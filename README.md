@@ -1,9 +1,17 @@
-<img
+<a href="https://terminusdb.com/?utm_source=github_terminusdb&utm_medium=readme&utm_content=logo"><img
   src="https://github.com/terminusdb/terminusdb-web-assets/blob/master/readmes/terminusdb/TerminusDB-Logo-Colour_3.png"
   alt="TerminusDB Logo"
   width="30%"
   align="center"
-/>
+/></a>
+
+<p align="center">
+  <a href="https://terminusdb.com/?utm_source=github_terminusdb&utm_medium=readme&utm_content=nav-website">Website</a> ·
+  <a href="https://terminusdb.com/docs/?utm_source=github_terminusdb&utm_medium=readme&utm_content=nav-docs">Docs</a> ·
+  <a href="https://terminusdb.com/docs/get-started/?utm_source=github_terminusdb&utm_medium=readme&utm_content=nav-getstarted">Get started</a> ·
+  <a href="https://terminusdb.com/contact/?intent=azure_waitlist&utm_source=github_terminusdb&utm_medium=readme&utm_content=nav-waitlist">Cloud waiting list</a> ·
+  <a href="https://discord.gg/yTJKAma">Discord</a>
+</p>
 
 ---
 
