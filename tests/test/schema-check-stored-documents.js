@@ -622,6 +622,7 @@ describe('schema-check-stored-documents', function () {
         some: atLeastOne('Row'),
         list: { '@type': 'List', '@class': 'Row' },
         array: { '@type': 'Array', '@class': 'Row' },
+        set: { '@type': 'Set', '@class': 'Row', '@min_cardinality': 1 },
       }
 
       beforeEach(async function () {
@@ -635,9 +636,9 @@ describe('schema-check-stored-documents', function () {
         [{ '@type': 'Abstract', class: 'Row' }, 'Row/1', 'Heir/1'],
         [{ '@type': 'DeleteClass', class: 'Heir' }, 'Heir/1', 'Row/1'],
       ]) {
-        for (const property of ['some', 'list', 'array']) {
+        for (const property of ['some', 'list', 'array', 'set']) {
           it(`refuses ${operation['@type']} with a link in ${property}`, async function () {
-            await document.insert(agent, { instance: { '@type': 'Links', '@id': 'Links/1', some: [kept], [property]: [deleted] } })
+            await document.insert(agent, { instance: { '@type': 'Links', '@id': 'Links/1', some: [kept], set: [kept], [property]: [deleted] } })
             await insertOther('later')
             await refuses([operation], [{
               'api:class': 'Links',
@@ -651,7 +652,7 @@ describe('schema-check-stored-documents', function () {
 
         it(`accepts ${operation['@type']} when only others are needed`, async function () {
           await document.insert(agent, {
-            instance: { '@type': 'Links', '@id': 'Links/1', one: deleted, some: [kept], list: [kept] },
+            instance: { '@type': 'Links', '@id': 'Links/1', one: deleted, some: [kept], list: [kept], set: [kept] },
           })
           const r = await attempt([operation])
           expect(r.status, r.text).to.equal(200)

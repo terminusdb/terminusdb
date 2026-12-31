@@ -639,6 +639,24 @@ triple_count(Layer, Subject, Predicate, Object, Count) :-
     ;   Count = 0
     ).
 
+/*
+ * id_triple_addition(+Layer, ?Subject_Id, ?Predicate_Id, ?Object_Id) is nondet
+ * id_triple_removal(+Layer, ?Subject_Id, ?Predicate_Id, ?Object_Id) is nondet
+ *
+ * Enumerate the triples of Layer's own delta: what this layer added or
+ * removed relative to its parent, never the contents of parent layers.
+ *
+ * A layer delta is stored sorted by ascending (subject, predicate, object)
+ * id, and enumeration follows the index that serves the binding pattern.
+ * With the predicate bound and the subject free, solutions come out in
+ * ascending subject id order. This ordering is a property of the store,
+ * verified in the terminus_store test suite, and callers may rely on it.
+ * Where several layers stack, only id_triple/4 zips them into one sorted
+ * enumeration; the delta predicates stay layer-local.
+ *
+ * triple_addition/4 and triple_removal/4 are the same enumeration with
+ * names instead of ids.
+ */
 triple_addition(Layer, Subject, Predicate, Object) :-
     (   ground(Subject)
     ->  subject_id(Layer, Subject, S_Id)
@@ -1999,5 +2017,32 @@ test(triple_value_range_rev_empty_range, [fail]) :-
     Low = value("zzz", 'http://www.w3.org/2001/XMLSchema#string'),
     High = value("zzzz", 'http://www.w3.org/2001/XMLSchema#string'),
     triple_value_range_rev(Layer, Low, High, _, _, _).
+
+
+test(id_triple_additions_ordered_by_subject) :-
+    open_memory_store(Store),
+    open_write(Store, Builder),
+    forall(member(S, ["s7", "s3", "s9", "s1", "s5"]),
+           nb_add_triple(Builder, S, "p", value("o",'http://www.w3.org/2001/XMLSchema#string'))),
+    nb_commit(Builder, Layer),
+    predicate_id(Layer, "p", P_Id),
+    findall(S_Id, id_triple_addition(Layer, S_Id, P_Id, _), Subjects),
+    length(Subjects, 5),
+    msort(Subjects, Subjects).
+
+test(id_triple_removals_ordered_by_subject) :-
+    open_memory_store(Store),
+    open_write(Store, Builder),
+    forall(member(S, ["s1", "s3", "s5", "s7", "s9"]),
+           nb_add_triple(Builder, S, "p", value("o",'http://www.w3.org/2001/XMLSchema#string'))),
+    nb_commit(Builder, Layer),
+    open_write(Layer, Child_Builder),
+    forall(member(S, ["s7", "s3", "s9"]),
+           nb_remove_triple(Child_Builder, S, "p", value("o",'http://www.w3.org/2001/XMLSchema#string'))),
+    nb_commit(Child_Builder, Child_Layer),
+    predicate_id(Child_Layer, "p", P_Id),
+    findall(S_Id, id_triple_removal(Child_Layer, S_Id, P_Id, _), Subjects),
+    length(Subjects, 3),
+    msort(Subjects, Subjects).
 
 :- end_tests(terminus_store).

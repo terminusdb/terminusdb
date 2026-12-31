@@ -32,6 +32,7 @@
 
 :- use_module(library(json)).
 :- use_module(library(aggregate)).
+:- use_module(library(assoc)).
 :- use_module(library(lists)).
 :- use_module(library(dicts)).
 :- use_module(library(pairs)).
@@ -910,23 +911,39 @@ document_to_update(Validation_Object, Concerns, Class, S_Id, Part, Reason) :-
     stored_misfit(Validation_Object, Concerns, Class, S_Id, Part, Witness),
     misfit_reason(Witness, Validation_Object, Class, Part, Reason).
 
-% The links are looked up in the layer before the migration. In the new layer
-% the store walks over all that was removed to find that a deleted document has
-% nothing left, which is quadratic when a migration deletes a large class.
+% Links that the migration removed are visible only in the parent layer.
 link_to_deleted_document(Validation_Object, Class, S_Id, Property) :-
     instance_layer(Validation_Object, Layer),
     parent(Layer, Parent),
-    subject_deleted(Validation_Object, Deleted_Id),
+    deleted_node_index(Layer, Deleted_Nodes, Deleted),
+    member(Deleted_Id, Deleted_Nodes),
     (   terminus_store:id_triple(Parent, Holder_Id, P_Id, Deleted_Id)
     ;   terminus_store:id_triple_addition(Layer, Holder_Id, P_Id, Deleted_Id)
     ),
-    \+ node_deleted(Layer, Holder_Id),
+    \+ get_assoc(Holder_Id, Deleted, _),
     % The deletion of a document also takes away the links to it.
     (   terminus_store:id_triple_removal(Layer, Holder_Id, P_Id, Deleted_Id)
     ->  lost_link_was_needed(Validation_Object, Layer, Holder_Id, P_Id)
     ;   true
     ),
     document_with_node(Layer, Holder_Id, P_Id, Class, S_Id, Property).
+
+deleted_node_index(Layer, Deleted_Nodes, Deleted) :-
+    global_prefix_expand(rdf:type, Rdf_Type),
+    terminus_store:predicate_id(Layer, Rdf_Type, Rdf_Type_Id),
+    findall(Node_Id,
+            terminus_store:id_triple_removal(Layer, Node_Id, Rdf_Type_Id, _),
+            Removed_Nodes),
+    findall(Node_Id,
+            terminus_store:id_triple_addition(Layer, Node_Id, Rdf_Type_Id, _),
+            Added_Nodes),
+    % Delta enumeration is ordered already, so the ordset conversion only
+    % drops the duplicates of a node that carries several type triples.
+    list_to_ord_set(Removed_Nodes, Removed_Set),
+    list_to_ord_set(Added_Nodes, Added_Set),
+    ord_subtract(Removed_Set, Added_Set, Deleted_Nodes),
+    maplist([Node_Id, Node_Id-true]>>true, Deleted_Nodes, Deleted_Pairs),
+    list_to_assoc(Deleted_Pairs, Deleted).
 
 node_deleted(Layer, Node_Id) :-
     global_prefix_expand(rdf:type, Rdf_Type),
@@ -937,7 +954,17 @@ node_deleted(Layer, Node_Id) :-
 lost_link_was_needed(Validation_Object, Layer, Holder_Id, P_Id) :-
     class_of_node(Layer, Holder_Id, Class),
     database_schema(Validation_Object, Schema),
-    once(refute_cardinality(Schema, Validation_Object, Holder_Id, P_Id, Class, _)).
+    terminus_store:predicate_id(Layer, Predicate, P_Id),
+    (   schema_class_predicate_conjunctive_type(Schema, Class, Predicate, Type),
+        bounded_cardinality(Type, Min, Max)
+    ->  card_count(Validation_Object, Holder_Id, P_Id, Count),
+        \+ (   Min =< Count,
+               Count =< Max)
+    ;   once(refute_cardinality(Schema, Validation_Object, Holder_Id, P_Id, Class, _))
+    ).
+
+bounded_cardinality(cardinality(_, Min, Max), Min, Max).
+bounded_cardinality(set(_, Min, Max), Min, Max).
 
 class_of_node(Layer, Node_Id, Class) :-
     global_prefix_expand(rdf:type, Rdf_Type),
