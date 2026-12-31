@@ -711,7 +711,7 @@ test(deep_list_diff_append, []) :-
                            '@op':"SwapList",
                            '@rest':json{'@op':"KeepList"}}}}.
 
-test(deep_list_diff, [blocked('should start working with better list heuristic')]) :-
+test(deep_list_diff, []) :-
 
     Before = json{ '@id' : "Person/Ludwig",
                    '@type' : "Person",
@@ -739,7 +739,8 @@ test(deep_list_diff, [blocked('should start working with better list heuristic')
                 },
 
     simple_diff(Before,After,Patch,[keep(json{})]),
-    Patch = json{addresses:[
+    Patch = json{'@id':"Person/Ludwig",
+                 addresses:[
                      json{address1:json{'@after':"Mölker Bastei 8",
                                         '@before':"Mölker Bastei 7",
                                         '@op':"SwapValue"}}]
