@@ -433,9 +433,8 @@ root_label_name(Descriptor, Composite) :-
 
 run_transactions(Transactions, All_Witnesses, Meta_Data, Options) :-
     transaction_objects_to_validation_objects(Transactions, Validations),
-    (   option(inside_migration(true), Options)
-    ->  maplist([V, V0]>>put_dict(_{inside_migration:true}, V, V0),
-                Validations, Validations0),
+    (   option(inside_migration(Concerns), Options)
+    ->  migration_validation_objects(Concerns, Validations, Validations0),
         Inference_Metadata=_{}
     ;   infer_migrations_for_commit(Validations,Validations0,Inference_Metadata,Options)
     ),
@@ -503,7 +502,10 @@ infer_migrations_for_commit(Validations0,Validations1,Meta_Data,Options) :-
             error(no_inferrable_migration, _))
     ;   option(allow_destructive_migration(true), Options)
     ->  infer_arbitrary_migration(Validations0, Validations1, Meta_Data)
-    ;   infer_weakening_migration(Validations0, Validations1, Meta_Data)
+    ;   infer_weakening_migration(Validations0, Validations1, Meta_Data),
+        % A migration on record says that it left the documents fitting.
+        forall(member(Validation, Validations1),
+               get_dict(schema_concerns, Validation, []))
     ->  true
     ;   Validations0 = Validations1,
         Meta_Data = _{}

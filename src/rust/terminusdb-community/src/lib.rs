@@ -15,6 +15,7 @@ mod graphql;
 mod inference;
 mod json_preserve;
 mod jwt;
+mod list_links;
 mod path;
 mod prefix;
 mod schema;
@@ -245,6 +246,7 @@ pub fn install() {
     json_preserve::register();
     template::register();
     changes::register();
+    list_links::register();
     clock::register();
     change_window::register();
     embedding::register();

@@ -19,6 +19,7 @@
               get_document/5,
               get_document_uri/3,
               get_schema_document/3,
+              id_schema_json/3,
               get_schema_document_uri/2,
               get_document_by_type/3,
               get_document_uri_by_type/3,
@@ -30,6 +31,7 @@
               delete_subdocument/3,
               insert_document/3,
               insert_document/4,
+              rdf_list_list/3,
               insert_document/7,
               insert_document/8,
               insert_document_merge/9,
@@ -2178,7 +2180,8 @@ json_schema_elaborate_(Type,JSON,Context,Old_Path,Elaborated) :-
     dict_pairs(JSON,_,Pre_Pairs),
     !,
     (   is_type_family(JSON)
-    ->  type_family_id(JSON,Context,Old_Path,ID),
+    ->  check_type_family_keys(Type, Pre_Pairs),
+        type_family_id(JSON,Context,Old_Path,ID),
         Pairs = ['@id'-ID|Pre_Pairs]
     ;   get_dict('@id',JSON,ID)
     ->  Pairs = Pre_Pairs
@@ -2207,6 +2210,36 @@ json_schema_elaborate_(Type,JSON,Context,Old_Path,Elaborated) :-
         PVs),
     dict_pairs(Elaborated,json,PVs),
     check_schema_document_restrictions(Elaborated).
+
+% A key that nothing reads would leave the schema without what it says.
+check_type_family_keys(Family, Pairs) :-
+    (   member(Key-_, Pairs),
+        \+ type_family_key(Family, Key)
+    ->  type_family_keys(Family, Keys),
+        throw(error(unknown_key_in_type(Key, Family, Keys), _))
+    ;   true).
+
+type_family_key(_Family, Key) :-
+    memberchk(Key, ['@type', '@id']),
+    !.
+type_family_key(Family, Key) :-
+    type_family_keys(Family, Keys),
+    memberchk(Key, Keys).
+
+type_family_keys(Family, Keys) :-
+    type_family_own_keys(Family, Own),
+    append(Own, ['@unfold', '@mandatory'], Keys).
+
+type_family_own_keys('Cardinality', Keys) :-
+    !,
+    Keys = ['@class', '@cardinality', '@min_cardinality', '@max_cardinality'].
+type_family_own_keys('Set', Keys) :-
+    !,
+    Keys = ['@class', '@cardinality', '@min_cardinality', '@max_cardinality'].
+type_family_own_keys('Array', Keys) :-
+    !,
+    Keys = ['@class', '@dimensions'].
+type_family_own_keys(_, ['@class']).
 
 check_schema_document_restrictions(Elaborated) :-
     global_prefix_expand(sys:subdocument, SubP),
@@ -9715,7 +9748,9 @@ test(status_update,
                    [
                        witness{'@type':instance_not_of_class,
                                class:'http://somewhere.for.now/schema#Status',
-                               instance:'http://somewhere.for.now/document/Status/inactive'
+                               instance:'http://somewhere.for.now/document/Status/inactive',
+                               subject:'http://somewhere.for.now/document/Object/foo',
+                               predicate:'http://somewhere.for.now/schema#status'
                               }
                    ]),
                _)
