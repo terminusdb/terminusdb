@@ -34,6 +34,7 @@
 :- use_module(library(aggregate)).
 :- use_module(library(assoc)).
 :- use_module(library(lists)).
+:- use_module(library(ordsets)).
 :- use_module(library(dicts)).
 :- use_module(library(pairs)).
 :- use_module(library(solution_sequences)).
