@@ -2,7 +2,7 @@
 
 # Community-only Docker build.
 # Set the swipl version by argument (see Makefile for the default!)
-ARG SWIPL_VERSION=11.0.2
+ARG SWIPL_VERSION=11.0.4
 ARG SKIP_TESTS=false
 # No defaults: the UI pins live in UI_VERSIONS and are passed via --build-arg
 # by 'make docker' and CI.
