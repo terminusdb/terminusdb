@@ -15,8 +15,10 @@
 :- use_module(library(apply)).
 :- use_module(library(aggregate)).
 :- use_module(library(json)).
+:- use_module(core(util/json_preserve), []).
 :- use_module(library(yall)).
 :- use_module(library(uri), [uri_query_components/2]).
+:- use_module(library(utf8)).
 :- use_module(library(pcre), [re_replace/4]).
 :- use_module(library(terminus_store)).
 
@@ -552,15 +554,52 @@ delegate_get_to_graphql(Request, Response) :-
                 sse_json_response(Request, 400, ErrJson, Response),
                 !
             ),
-            with_output_to(string(RequestBody),
-                json_write_dict(current_output, _{query: GraphQLQuery}, [as(string), width(0)])),
-            delegate_graphql_request(Request, System_DB, Auth, get, PathAtom, RequestBody, Response)
+            (   graphql_get_request_body(QueryPairs, GraphQLQuery, RequestBody)
+            ->  delegate_graphql_request(Request, System_DB, Auth, get, PathAtom, RequestBody, Response)
+            ;   sse_graphql_error_json("Malformed JSON in request body", "BAD_REQUEST", BodyErrJson),
+                sse_json_response(Request, 400, BodyErrJson, Response)
+            )
         ;   sse_graphql_error_json("Missing 'query' parameter", "BAD_REQUEST", ErrJson),
             sse_json_response(Request, 400, ErrJson, Response)
         )
     ;   sse_graphql_error_json("Authentication failed", "UNAUTHENTICATED", AuthErrJson),
         sse_json_response(Request, 401, AuthErrJson, Response)
     ).
+
+%% graphql_get_request_body(+QueryPairs, +GraphQLQuery, -RequestBody) is semidet.
+%%
+%% Variables stay verbatim: a Prolog round trip would drop precision before
+%% the Rust parser can keep it. They are still validated first: the wrapper's
+%% closing brace would otherwise complete an unfinished JSON object.
+graphql_get_request_body(QueryPairs, GraphQLQuery, RequestBody) :-
+    with_output_to(string(QueryJson), json_write(current_output, GraphQLQuery)),
+    format(string(QueryPart), '{"query":~s', [QueryJson]),
+    (   member(variables=Variables, QueryPairs),
+        ground(Variables)
+    ->  json_text_is_valid(Variables),
+        format(string(VariablesPart), ',"variables":~s', [Variables])
+    ;   VariablesPart = ""
+    ),
+    (   member(operationName=OperationName, QueryPairs),
+        ground(OperationName)
+    ->  with_output_to(string(OperationNameJson), json_write(current_output, OperationName)),
+        format(string(OperationNamePart), ',"operationName":~s', [OperationNameJson])
+    ;   OperationNamePart = ""
+    ),
+    atomics_to_string([QueryPart, VariablesPart, OperationNamePart, "}"], RequestText),
+    utf8_byte_string(RequestText, RequestBody).
+
+%% utf8_byte_string(+Text, -ByteString) is det.
+%%
+%% The request body path expects one character for each byte.
+utf8_byte_string(Text, ByteString) :-
+    string_codes(Text, Codes),
+    phrase(utf8_codes(Codes), Bytes),
+    string_codes(ByteString, Bytes).
+
+%% json_text_is_valid(+Text) is semidet.
+json_text_is_valid(Text) :-
+    catch(json_preserve:json_read_dict(Text, _, []), _, fail).
 
 %% is_system_descriptor(+Descriptor) is semidet.
 %% True if Descriptor is a system_descriptor{}.
@@ -1704,6 +1743,33 @@ test(extract_branch_path_fails_without_params) :-
 
 test(extract_branch_path_fails_without_path_in_params) :-
     \+ sse_extract_branch_path(_{params: _{}}, _).
+
+%% graphql_get_request_body carries the GET parameters into the JSON body.
+
+test(get_request_body_query_only) :-
+    graphql_get_request_body([], '{ X }', Body),
+    Body == "{\"query\":\"{ X }\"}".
+
+test(get_request_body_keeps_variables_verbatim) :-
+    graphql_get_request_body(
+        [variables='{"n":123456789012345678901234567890.123456789}', operationName='B'],
+        'query B { X }',
+        Body),
+    Body == "{\"query\":\"query B { X }\",\"variables\":{\"n\":123456789012345678901234567890.123456789},\"operationName\":\"B\"}".
+
+test(get_request_body_rejects_unfinished_variables, [fail]) :-
+    graphql_get_request_body([variables='{"n":1'], '{ X }', _).
+
+test(get_request_body_rejects_trailing_variables_text, [fail]) :-
+    graphql_get_request_body([variables='{"n":1} trailing'], '{ X }', _).
+
+test(get_request_body_allows_trailing_variables_whitespace) :-
+    graphql_get_request_body([variables='{"n":1}  '], '{ X }', _).
+
+test(get_request_body_encodes_utf8_as_bytes) :-
+    graphql_get_request_body([variables='{"n":"ö"}'], '{ X }', Body),
+    string_codes(Body, Codes),
+    once(append(_, [195, 182|_], Codes)).
 
 %% sse_parse_body_query parses a JSON body string and extracts the query field.
 

@@ -119,6 +119,34 @@ enum FilterValue {
     AllOf(Vec<FilterValue>),
 }
 
+const EMPTY_FILTER_OPERATION_MESSAGE: &str = "A filter operation object is empty or has a null value; provide a value for every variable used in the filter";
+
+fn filter_input_error(message: &'static str) -> juniper::FieldError {
+    juniper::FieldError::new(message, juniper::Value::null())
+}
+
+fn empty_filter_operation_error() -> juniper::FieldError {
+    filter_input_error(EMPTY_FILTER_OPERATION_MESSAGE)
+}
+
+fn input_value_has_null(input_value: &InputValue) -> bool {
+    match input_value {
+        InputValue::Null => true,
+        InputValue::Object(edges) => edges
+            .iter()
+            .any(|(_, value)| input_value_has_null(&value.item)),
+        InputValue::List(items) => items.iter().any(|value| input_value_has_null(&value.item)),
+        _ => false,
+    }
+}
+
+fn filter_has_null(filter_input: &FilterInputObject) -> bool {
+    filter_input
+        .edges
+        .iter()
+        .any(|(_, value)| input_value_has_null(&value.item))
+}
+
 fn conjoin(mut filters: Vec<FilterValue>) -> FilterValue {
     match filters.len() {
         0 => panic!("Unable to compile input value to a filter"),
@@ -170,7 +198,10 @@ fn compile_safe_regex(pattern: &str) -> Result<Regex, regex::Error> {
         .build()
 }
 
-fn compile_string_input_value(string_type: &str, value: StringFilterInputObject) -> FilterValue {
+fn compile_string_input_value(
+    string_type: &str,
+    value: StringFilterInputObject,
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::String(
@@ -218,8 +249,9 @@ fn compile_string_input_value(string_type: &str, value: StringFilterInputObject)
         filters.push(FilterValue::Relation(val.rel, val.value))
     }
     if let Some(val) = value.regex {
-        let regex = compile_safe_regex(&val)
-            .expect("Could not compile regex (pattern rejected by size limit or invalid syntax)");
+        let regex = compile_safe_regex(&val).map_err(|_| {
+            filter_input_error("A filter regular expression is invalid or too large")
+        })?;
         filters.push(FilterValue::Text(
             TextOperation::Regex(regex),
             string_type.to_string(),
@@ -243,10 +275,17 @@ fn compile_string_input_value(string_type: &str, value: StringFilterInputObject)
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
-fn compile_big_int_input_value(string_type: &str, value: BigIntFilterInputObject) -> FilterValue {
+fn compile_big_int_input_value(
+    string_type: &str,
+    value: BigIntFilterInputObject,
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::BigInt(
@@ -290,13 +329,17 @@ fn compile_big_int_input_value(string_type: &str, value: BigIntFilterInputObject
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
 fn compile_datetime_input_value(
     string_type: &str,
     value: DateTimeFilterInputObject,
-) -> FilterValue {
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::DateTime(
@@ -343,10 +386,17 @@ fn compile_datetime_input_value(
     if let Some(val) = value.relationship {
         filters.push(FilterValue::Relation(val.rel, val.value))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
-fn compile_float_input_value(string_type: &str, value: FloatFilterInputObject) -> FilterValue {
+fn compile_float_input_value(
+    string_type: &str,
+    value: FloatFilterInputObject,
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::Float(
@@ -390,10 +440,17 @@ fn compile_float_input_value(string_type: &str, value: FloatFilterInputObject) -
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
-fn compile_decimal_input_value(string_type: &str, value: BigFloatFilterInputObject) -> FilterValue {
+fn compile_decimal_input_value(
+    string_type: &str,
+    value: BigFloatFilterInputObject,
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::BigFloat(
@@ -437,13 +494,17 @@ fn compile_decimal_input_value(string_type: &str, value: BigFloatFilterInputObje
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
 fn compile_small_integer_input_value(
     string_type: &str,
     value: IntFilterInputObject,
-) -> FilterValue {
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::SmallInt(
@@ -487,10 +548,17 @@ fn compile_small_integer_input_value(
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
 }
 
-fn compile_boolean_input_value(string_type: &str, value: BooleanFilterInputObject) -> FilterValue {
+fn compile_boolean_input_value(
+    string_type: &str,
+    value: BooleanFilterInputObject,
+) -> Result<FilterValue, juniper::FieldError> {
     let mut filters = Vec::new();
     if let Some(val) = value.eq {
         filters.push(FilterValue::Boolean(
@@ -506,84 +574,125 @@ fn compile_boolean_input_value(string_type: &str, value: BooleanFilterInputObjec
             string_type.to_string(),
         ))
     }
-    conjoin(filters)
+    if filters.is_empty() {
+        Err(empty_filter_operation_error())
+    } else {
+        Ok(conjoin(filters))
+    }
+}
+
+fn compile_base_filter<T, F>(
+    base_type: &str,
+    spanning_input_value: &juniper::Spanning<InputValue>,
+    object_error: &'static str,
+    compile: F,
+) -> Result<FilterObjectType, juniper::FieldError>
+where
+    T: FromInputValue,
+    F: FnOnce(&str, T) -> Result<FilterValue, juniper::FieldError>,
+{
+    let value = T::from_input_value(&spanning_input_value.item)
+        .ok_or_else(|| filter_input_error(object_error))?;
+    Ok(FilterObjectType::Value(compile(base_type, value)?))
 }
 
 fn compile_typed_filter(
     range: &BaseOrDerived<GraphQLName>,
     all_frames: &AllFrames,
     spanning_input_value: &juniper::Spanning<InputValue>,
-) -> FilterObjectType {
+) -> Result<FilterObjectType, juniper::FieldError> {
+    if matches!(spanning_input_value.item, InputValue::Null) {
+        return Err(empty_filter_operation_error());
+    }
+
     match range {
         BaseOrDerived::Base(base_type) => match base_type_kind(base_type) {
-            BaseTypeKind::String => {
-                let value = StringFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_string_input_value(base_type, value.unwrap()))
-            }
-            BaseTypeKind::SmallInteger => {
-                let value = IntFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_small_integer_input_value(
-                    base_type,
-                    value.unwrap(),
-                ))
-            }
-            BaseTypeKind::BigIntger => {
-                let value = BigIntFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_big_int_input_value(base_type, value.unwrap()))
-            }
-            BaseTypeKind::Boolean => {
-                let value = BooleanFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_boolean_input_value(base_type, value.unwrap()))
-            }
-            BaseTypeKind::DateTime => {
-                let value = DateTimeFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_datetime_input_value(base_type, value.unwrap()))
-            }
-            BaseTypeKind::Float => {
-                let value = FloatFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_float_input_value(base_type, value.unwrap()))
-            }
-            BaseTypeKind::Decimal => {
-                let value = BigFloatFilterInputObject::from_input_value(&spanning_input_value.item);
-                FilterObjectType::Value(compile_decimal_input_value(base_type, value.unwrap()))
-            }
+            BaseTypeKind::String => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A string filter must be an object",
+                compile_string_input_value,
+            ),
+            BaseTypeKind::SmallInteger => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "An integer filter must be an object",
+                compile_small_integer_input_value,
+            ),
+            BaseTypeKind::BigIntger => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A big integer filter must be an object",
+                compile_big_int_input_value,
+            ),
+            BaseTypeKind::Boolean => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A boolean filter must be an object",
+                compile_boolean_input_value,
+            ),
+            BaseTypeKind::DateTime => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A date-time filter must be an object",
+                compile_datetime_input_value,
+            ),
+            BaseTypeKind::Float => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A float filter must be an object",
+                compile_float_input_value,
+            ),
+            BaseTypeKind::Decimal => compile_base_filter(
+                base_type,
+                spanning_input_value,
+                "A decimal filter must be an object",
+                compile_decimal_input_value,
+            ),
         },
         BaseOrDerived::Derived(range) => {
             match &all_frames.frames.get(range) {
                 Some(TypeDefinition::Class(class_definition)) => {
                     if let InputValue::Object(edges) = &spanning_input_value.item {
-                        let inner =
-                            compile_edges_to_filter(range, all_frames, class_definition, edges);
-                        FilterObjectType::Node(Rc::new(inner), range.to_string())
+                        let inner = compile_edges_to_filter(all_frames, class_definition, edges)?;
+                        Ok(FilterObjectType::Node(Rc::new(inner), range.to_string()))
                     } else {
-                        panic!("object filter was not an object")
+                        Err(filter_input_error("An object filter must be an object"))
                     }
                 }
                 Some(TypeDefinition::Enum(_)) => {
                     let value = EnumFilterInputObject::from_input_value(&spanning_input_value.item)
-                        .unwrap();
+                        .ok_or_else(empty_filter_operation_error)?;
                     let encoded =
                         all_frames.graphql_enum_value_to_iri_name(range, &value.enum_value.value);
-                    FilterObjectType::Value(FilterValue::Enum {
+                    Ok(FilterObjectType::Value(FilterValue::Enum {
                         op: value.op,
                         value: encoded,
-                    })
+                    }))
                 }
                 None => {
                     // it's a foreign
                     let IdFilterInputObject { id, ids } =
-                        IdFilterInputObject::from_input_value(&spanning_input_value.item).unwrap();
+                        IdFilterInputObject::from_input_value(&spanning_input_value.item)
+                            .ok_or_else(empty_filter_operation_error)?;
                     let op = match (id, ids) {
-                        (Some(id), _) => IdOperation::Equals(id.to_string()),
-                        (_, Some(ids)) => {
+                        (Some(_), Some(_)) => {
+                            return Err(filter_input_error(
+                                "A document filter must not specify '_id' and '_ids' simultaneously",
+                            ));
+                        }
+                        (Some(id), None) => IdOperation::Equals(id.to_string()),
+                        (None, Some(ids)) => {
                             IdOperation::OneOf(ids.into_iter().map(|id| id.to_string()).collect())
                         }
-                        // TODO this should be a proper error
                         (None, None) => {
-                            panic!("input document does not have either an id or a list of ids")
+                            return Err(empty_filter_operation_error());
                         }
                     };
-                    FilterObjectType::Value(FilterValue::Foreign(op, range.to_string()))
+                    Ok(FilterObjectType::Value(FilterValue::Foreign(
+                        op,
+                        range.to_string(),
+                    )))
                 }
             }
         }
@@ -595,91 +704,90 @@ fn compile_collection_filter(
     all_frames: &AllFrames,
     range: &BaseOrDerived<GraphQLName>,
     kind: CollectionKind,
-) -> FilterScope {
+) -> Result<FilterScope, juniper::FieldError> {
     let mut edges = collection_filter.edges;
     if let Some((op, next)) = edges.pop() {
         let operation = match op.item.as_str() {
             "someHave" => CollectionOperation::SomeHave,
             "allHave" => CollectionOperation::AllHave,
-            _ => panic!("Unknown collection filter"),
+            _ => {
+                return Err(filter_input_error(
+                    "A collection filter operation must be someHave or allHave",
+                ));
+            }
         };
-        let object_type = compile_typed_filter(range, all_frames, &next);
-        FilterScope::Collection(kind, operation, object_type)
+        let object_type = compile_typed_filter(range, all_frames, &next)?;
+        Ok(FilterScope::Collection(kind, operation, object_type))
     } else {
-        panic!("No operation for compiling collection filter")
+        Err(empty_filter_operation_error())
+    }
+}
+
+fn compile_logical_filter_operands(
+    all_frames: &AllFrames,
+    class_definition: &ClassDefinition,
+    input_value: &InputValue,
+) -> Result<Vec<Rc<FilterObject>>, juniper::FieldError> {
+    match input_value {
+        InputValue::List(items) => items
+            .iter()
+            .map(|spanning| match &spanning.item {
+                InputValue::Object(edges) => Ok(Rc::new(compile_edges_to_filter(
+                    all_frames,
+                    class_definition,
+                    edges,
+                )?)),
+                _ => Err(filter_input_error(
+                    "A logical filter operand must be an object",
+                )),
+            })
+            .collect(),
+        _ => Err(filter_input_error(
+            "A logical filter operation must be a list of objects",
+        )),
     }
 }
 
 fn compile_edges_to_filter(
-    class_name: &GraphQLName,
     all_frames: &AllFrames,
     class_definition: &ClassDefinition,
     edges: &[(juniper::Spanning<String>, juniper::Spanning<InputValue>)],
-) -> FilterObject {
+) -> Result<FilterObject, juniper::FieldError> {
     let mut result: Vec<(String, FilterScope)> = Vec::with_capacity(edges.len());
     let mut restriction = None;
     let mut ids = Vec::new();
     for (spanning_string, spanning_input_value) in edges.iter() {
         let field_name = GraphQLName(spanning_string.item.to_string().into());
         if field_name.as_str() == "_and" {
-            let input_value = &spanning_input_value.item;
-            match input_value {
-                InputValue::List(lst) => {
-                    let mut result_vector = Vec::with_capacity(lst.len());
-                    for spanning_elt in lst.iter() {
-                        let elt = &spanning_elt.item;
-                        match elt {
-                            InputValue::Object(o) => {
-                                result_vector.push(Rc::new(compile_edges_to_filter(
-                                    class_name,
-                                    all_frames,
-                                    class_definition,
-                                    o,
-                                )))
-                            }
-                            _ => panic!("We should not have a non object in And-clause"),
-                        };
-                    }
-                    result.push(("_and".to_string(), FilterScope::And(result_vector)))
-                }
-                _ => panic!("Invalid operand to and "),
-            }
+            let operands = compile_logical_filter_operands(
+                all_frames,
+                class_definition,
+                &spanning_input_value.item,
+            )?;
+            result.push(("_and".to_string(), FilterScope::And(operands)))
         } else if field_name.as_str() == "_or" {
-            let input_value = &spanning_input_value.item;
-            match input_value {
-                InputValue::List(lst) => {
-                    let mut result_vector = Vec::with_capacity(lst.len());
-                    for spanning_elt in lst.iter() {
-                        let elt = &spanning_elt.item;
-                        match elt {
-                            InputValue::Object(o) => {
-                                result_vector.push(Rc::new(compile_edges_to_filter(
-                                    class_name,
-                                    all_frames,
-                                    class_definition,
-                                    o,
-                                )))
-                            }
-                            _ => panic!("We should not have a non object in And-clause"),
-                        };
-                    }
-                    result.push(("_or".to_string(), FilterScope::Or(result_vector)))
-                }
-                _ => panic!("Invalid operand to and "),
-            }
+            let operands = compile_logical_filter_operands(
+                all_frames,
+                class_definition,
+                &spanning_input_value.item,
+            )?;
+            result.push(("_or".to_string(), FilterScope::Or(operands)))
         } else if field_name.as_str() == "_not" {
             let elt = &spanning_input_value.item;
             match elt {
                 InputValue::Object(o) => result.push((
                     "_not".to_string(),
                     FilterScope::Not(Rc::new(compile_edges_to_filter(
-                        class_name,
                         all_frames,
                         class_definition,
                         o,
-                    ))),
+                    )?)),
                 )),
-                _ => panic!("We should not have a non object in And-clause"),
+                _ => {
+                    return Err(filter_input_error(
+                        "A logical filter operand must be an object",
+                    ));
+                }
             }
         } else if field_name.as_str() == "_restriction" {
             let input_value = &spanning_input_value.item;
@@ -688,7 +796,9 @@ fn compile_edges_to_filter(
             restriction = Some(expected.value);
         } else if field_name.as_str() == "_ids" {
             if !ids.is_empty() {
-                panic!("You must not specify '_id' and '_ids' simultaneously");
+                return Err(filter_input_error(
+                    "A filter must not specify '_id' and '_ids' simultaneously",
+                ));
             }
             for id_span in spanning_input_value
                 .item
@@ -704,7 +814,9 @@ fn compile_edges_to_filter(
             }
         } else if field_name.as_str() == "_id" {
             if !ids.is_empty() {
-                panic!("You must not specify '_id' and '_ids' simultaneously");
+                return Err(filter_input_error(
+                    "A filter must not specify '_id' and '_ids' simultaneously",
+                ));
             }
             let id = spanning_input_value
                 .item
@@ -720,35 +832,44 @@ fn compile_edges_to_filter(
             let kind = field.kind();
             match kind {
                 FieldKind::Required | FieldKind::Optional => {
-                    let res = compile_typed_filter(range, all_frames, spanning_input_value);
+                    let res = compile_typed_filter(range, all_frames, spanning_input_value)?;
                     result.push((property.to_string(), FilterScope::Required(res)));
                 }
                 FieldKind::Set | FieldKind::List | FieldKind::Array | FieldKind::Cardinality => {
+                    if matches!(spanning_input_value.item, InputValue::Null) {
+                        return Err(empty_filter_operation_error());
+                    }
                     let value =
-                        CollectionFilterInputObject::from_input_value(&spanning_input_value.item);
+                        CollectionFilterInputObject::from_input_value(&spanning_input_value.item)
+                            .ok_or_else(|| {
+                            filter_input_error("A collection filter must be an object")
+                        })?;
                     let kind = CollectionKind::try_from(kind).unwrap();
-                    let filter_value =
-                        compile_collection_filter(value.unwrap(), all_frames, range, kind);
+                    let filter_value = compile_collection_filter(value, all_frames, range, kind)?;
                     result.push((property.to_string(), filter_value))
                 }
             }
         }
     }
-    FilterObject {
+    Ok(FilterObject {
         restriction,
         edges: result,
         ids,
-    }
+    })
 }
 
 fn compile_filter_object(
     class_name: &GraphQLName,
     all_frames: &AllFrames,
     filter_input: &FilterInputObject,
-) -> FilterObject {
+) -> Result<FilterObject, juniper::FieldError> {
+    if filter_has_null(filter_input) {
+        return Err(empty_filter_operation_error());
+    }
+
     let class_definition: &ClassDefinition = all_frames.frames[class_name].as_class_definition();
     let edges = &filter_input.edges;
-    compile_edges_to_filter(class_name, all_frames, class_definition, edges)
+    compile_edges_to_filter(all_frames, class_definition, edges)
 }
 
 pub fn predicate_value_filter<'a, 'b>(
@@ -1523,7 +1644,7 @@ pub fn run_filter_query<'a, C: TerminusResolveContext>(
     class_name: &'a GraphQLName<'a>,
     all_frames: &'a AllFrames,
     zero_iter: Option<ClonableIterator<'a, u64>>,
-) -> Vec<u64> {
+) -> Result<Vec<u64>, juniper::FieldError> {
     let new_zero_iter: Option<ClonableIterator<'a, u64>> =
         match (arguments.get::<ID>("id"), arguments.get::<Vec<ID>>("ids")) {
             (Some(id_string), None) => match zero_iter {
@@ -1576,7 +1697,7 @@ pub fn run_filter_query<'a, C: TerminusResolveContext>(
                     ClonableIterator::new(zi),
                 ))
             } else {
-                panic!("We need some starting id for our path");
+                return Err(filter_input_error("A path filter requires '_id' or '_ids'"));
             }
         } else {
             new_zero_iter
@@ -1584,8 +1705,14 @@ pub fn run_filter_query<'a, C: TerminusResolveContext>(
     let offset: i32 = arguments.get("offset").unwrap_or(0);
     let limit: Option<i32> = arguments.get("limit");
     let filter_arg_opt: Option<FilterInputObject> = arguments.get("filter");
-    let filter = filter_arg_opt
-        .map(|filter_input| compile_filter_object(class_name, all_frames, &filter_input));
+    let filter = match filter_arg_opt {
+        Some(filter_input) => Some(compile_filter_object(
+            class_name,
+            all_frames,
+            &filter_input,
+        )?),
+        None => None,
+    };
     let includes_children = include_children(arguments);
     let it: ClonableIterator<'a, u64> =
         if let Some(TerminusOrderBy { fields }) = arguments.get::<TerminusOrderBy>("orderBy") {
@@ -1626,9 +1753,9 @@ pub fn run_filter_query<'a, C: TerminusResolveContext>(
         };
 
     if let Some(limit) = limit {
-        it.take(usize::try_from(limit).unwrap_or(0)).collect()
+        Ok(it.take(usize::try_from(limit).unwrap_or(0)).collect())
     } else {
-        it.collect()
+        Ok(it.collect())
     }
 }
 
@@ -1639,7 +1766,7 @@ pub fn run_count_query<'a, C: TerminusResolveContext>(
     filter_input: &FilterInputObject,
     class_name: &'a GraphQLName<'a>,
     all_frames: &'a AllFrames,
-) -> i32 {
+) -> Result<i32, juniper::FieldError> {
     // An empty filter reduces _count to summing rdf:type edge counts over
     // the class and its subclasses, which the store computes from its
     // indexes without enumerating documents.
@@ -1652,13 +1779,12 @@ pub fn run_count_query<'a, C: TerminusResolveContext>(
                 .filter_map(|sub_class_iri| g.object_node_id(sub_class_iri.as_str()))
                 .map(|object_id| g.count_triples(None, Some(rdf_type_id), Some(object_id)))
                 .sum();
-            return count as i32;
+            return Ok(count as i32);
         }
-        return 0;
+        return Ok(0);
     }
 
-    // Compile filter object from input
-    let filter = compile_filter_object(class_name, all_frames, filter_input);
+    let filter = compile_filter_object(class_name, all_frames, filter_input)?;
 
     // Use existing lookup logic but just count instead of collecting
     let count = lookup_by_filter(
@@ -1672,7 +1798,7 @@ pub fn run_count_query<'a, C: TerminusResolveContext>(
     )
     .count();
 
-    count as i32
+    Ok(count as i32)
 }
 
 fn include_children(arguments: &juniper::Arguments) -> bool {
@@ -1765,6 +1891,63 @@ impl Ord for QueryOrderKey {
 impl PartialOrd for QueryOrderKey {
     fn partial_cmp(&self, other: &QueryOrderKey) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+#[cfg(test)]
+mod filter_validation_tests {
+    use super::*;
+    use juniper::Spanning;
+
+    fn edge(key: &str, value: InputValue) -> (Spanning<String>, Spanning<InputValue>) {
+        (
+            Spanning::unlocated(key.to_string()),
+            Spanning::unlocated(value),
+        )
+    }
+
+    fn string_filter(value: InputValue) -> StringFilterInputObject {
+        StringFilterInputObject::from_input_value(&value).unwrap()
+    }
+
+    #[test]
+    fn nested_null_is_detected_before_input_conversion() {
+        let filter = FilterInputObject {
+            edges: vec![edge(
+                "name",
+                InputValue::Object(vec![edge("eq", InputValue::Null)]),
+            )],
+        };
+        assert!(filter_has_null(&filter));
+    }
+
+    #[test]
+    fn empty_nested_object_is_not_a_null() {
+        let filter = FilterInputObject {
+            edges: vec![edge("friend", InputValue::Object(vec![]))],
+        };
+        assert!(!filter_has_null(&filter));
+    }
+
+    #[test]
+    fn empty_operation_object_is_rejected() {
+        let filter = string_filter(InputValue::Object(vec![]));
+        assert!(compile_string_input_value("String", filter).is_err());
+    }
+
+    #[test]
+    fn null_operation_value_is_rejected() {
+        let filter = string_filter(InputValue::Object(vec![edge("eq", InputValue::Null)]));
+        assert!(compile_string_input_value("String", filter).is_err());
+    }
+
+    #[test]
+    fn non_null_operation_value_is_allowed() {
+        let filter = string_filter(InputValue::Object(vec![edge(
+            "eq",
+            InputValue::scalar("Socrates"),
+        )]));
+        assert!(compile_string_input_value("String", filter).is_ok());
     }
 }
 

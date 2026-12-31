@@ -1737,9 +1737,7 @@ paths:
 
         **Example:**
         ```bash
-        curl -u admin:root 'http://localhost:6363/api/graphql/admin/mydb?compress_ids=false' \
-             -H 'Content-Type: application/json' \
-             -d '{"query":"{ Article { _id title } }"}'
+        curl -u admin:root 'http://localhost:6363/api/graphql/admin/mydb?query=%7B%20Article%20%7B%20_id%20title%20%7D%20%7D&compress_ids=false'
         ```
       tags:
         - GraphQL
@@ -1751,6 +1749,26 @@ paths:
           schema:
             type: string
             example: admin/mydb
+        - name: query
+          in: query
+          required: true
+          description: GraphQL query string
+          schema:
+            type: string
+            example: '{ Article { _id title } }'
+        - name: variables
+          in: query
+          required: false
+          description: Variables for the GraphQL query, encoded as a JSON object
+          schema:
+            type: string
+            example: '{"title":"Hello"}'
+        - name: operationName
+          in: query
+          required: false
+          description: Name of the operation to execute (for multi-operation documents)
+          schema:
+            type: string
         - name: compress_ids
           in: query
           required: false

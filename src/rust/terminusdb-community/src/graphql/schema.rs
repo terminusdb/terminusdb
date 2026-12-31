@@ -686,7 +686,7 @@ impl<C: TerminusResolveContext> GraphQLValue for TerminusTypeCollection<C> {
                     if let TypeDefinition::Class(_) = typedef {
                         if let Some(filter) = arguments.get::<FilterInputObject>(name.as_str()) {
                             let count =
-                                run_count_query(context, instance, &filter, name, &info.allframes);
+                                run_count_query(context, instance, &filter, name, &info.allframes)?;
                             return Ok(Value::scalar(count));
                         }
                     }
@@ -718,7 +718,7 @@ impl<C: TerminusResolveContext> GraphQLValue for TerminusTypeCollection<C> {
                         type_name,
                         &info.allframes,
                         zero_iter,
-                    ),
+                    )?,
                     None => vec![],
                 };
 
@@ -1918,14 +1918,17 @@ fn collect_into_graphql_list<'a, C: TerminusResolveContext>(
     } = element_type;
     if let Some(doc_type) = doc_type {
         let object_ids = match executor.context().instance() {
-            Some(instance) => run_filter_query(
+            Some(instance) => match run_filter_query(
                 executor.context(),
                 instance,
                 arguments,
                 doc_type,
                 &info.allframes,
                 Some(object_ids),
-            ),
+            ) {
+                Ok(object_ids) => object_ids,
+                Err(error) => return Some(Err(error)),
+            },
             None => vec![],
         };
         Some(resolve_documents(
