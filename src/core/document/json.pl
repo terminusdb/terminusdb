@@ -2214,14 +2214,21 @@ json_schema_elaborate_(Type,JSON,Context,Old_Path,Elaborated) :-
 % A key that nothing reads would leave the schema without what it says.
 check_type_family_keys(Family, Pairs) :-
     (   member(Key-_, Pairs),
-        \+ type_family_key(Key)
-    ->  type_family_own_keys(Family, Keys),
+        \+ type_family_key(Family, Key)
+    ->  type_family_keys(Family, Keys),
         throw(error(unknown_key_in_type(Key, Family, Keys), _))
     ;   true).
 
-type_family_key(Key) :-
-    memberchk(Key, ['@type', '@id', '@class', '@unfold', '@mandatory', '@dimensions',
-                    '@cardinality', '@min_cardinality', '@max_cardinality']).
+type_family_key(_Family, Key) :-
+    memberchk(Key, ['@type', '@id']),
+    !.
+type_family_key(Family, Key) :-
+    type_family_keys(Family, Keys),
+    memberchk(Key, Keys).
+
+type_family_keys(Family, Keys) :-
+    type_family_own_keys(Family, Own),
+    append(Own, ['@unfold', '@mandatory'], Keys).
 
 type_family_own_keys('Cardinality', Keys) :-
     !,

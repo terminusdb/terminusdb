@@ -14,7 +14,9 @@ describe('schema-type-keys', function () {
     await db.delete(agent)
   })
 
-  const bounds = ['@class', '@cardinality', '@min_cardinality', '@max_cardinality']
+  const generic = ['@unfold', '@mandatory']
+  const keys = (own) => [...own, ...generic]
+  const bounds = keys(['@class', '@cardinality', '@min_cardinality', '@max_cardinality'])
   const send = {
     insert: (cls) => document.insert(agent, { schema: { ...cls, '@id': 'New' } }).unverified(),
     replace: (cls) => document.replace(agent, { schema: { ...cls, '@id': 'Stored' } }).unverified(),
@@ -24,12 +26,15 @@ describe('schema-type-keys', function () {
   for (const [operation, write] of Object.entries(send)) {
     describe(`of ${operation}`, function () {
       const refused = [
-        ['Cardinality', { '@min': 0 }, bounds, 'Use @class, @cardinality, @min_cardinality or @max_cardinality.'],
+        ['Cardinality', { '@min': 0 }, bounds, 'Use @class, @cardinality, @min_cardinality, @max_cardinality, @unfold or @mandatory.'],
         ['Set', { '@max': 3 }, bounds],
-        ['Array', { '@dimension': 2 }, ['@class', '@dimensions'], 'Use @class or @dimensions.'],
-        ['List', { '@comment': 'x' }, ['@class'], 'Use @class.'],
-        ['Optional', { default: 1 }, ['@class']],
-        ['Optional', { default: 'xsd:string' }, ['@class']],
+        ['Array', { '@dimension': 2 }, keys(['@class', '@dimensions']), 'Use @class, @dimensions, @unfold or @mandatory.'],
+        ['List', { '@comment': 'x' }, keys(['@class']), 'Use @class, @unfold or @mandatory.'],
+        ['Optional', { default: 1 }, keys(['@class'])],
+        ['Optional', { default: 'xsd:string' }, keys(['@class'])],
+        ['List', { '@min_cardinality': 2 }, keys(['@class'])],
+        ['Set', { '@dimensions': 1 }, bounds],
+        ['Array', { '@cardinality': 1 }, keys(['@class', '@dimensions'])],
       ]
       for (const [family, more, keys, advice] of refused) {
         const [key] = Object.keys(more)
