@@ -2,6 +2,7 @@
 
 :- use_module(config(terminus_config), [terminusdb_version/1, log_format/1]).
 :- use_module(library(terminus_store), [terminus_store_version/1]).
+:- use_module(library(lists), [member/2, memberchk/2]).
 
 %% print_banner is det.
 %
@@ -67,7 +68,7 @@ banner_lines(greeting, Lines) :-
         [none-' ', grey-'▐▖', white-'▄▄▄▄', grey-'▗▌'],
         [white-'▜█▀████', grey-'▀█▛', pad-3, bold-['TerminusDB ', Version]],
         [face-' ▟▄████▄▙', pad-4, plain-'Knowledge Graph Database with Version Control'],
-        [face-'▝▙▟████▙▟▘', pad-3, plain-'docs  ', underline-'https://terminusdb.com/docs'],
+        [face-'▝▙▟████▙▟▘', pad-3, underline-'https://terminusdb.com/docs'],
         [feet-' ▄▟▖  ▗▙▄']
     ].
 banner_lines(version, Lines) :-
@@ -78,7 +79,7 @@ banner_lines(version, Lines) :-
         [none-' ', grey-'▐▖', white-'▄▄▄▄', grey-'▗▌'],
         [white-'▜█▀████', grey-'▀█▛', pad-3, bold-['TerminusDB v', Version, ' (', Git_Hash, ')']],
         [face-' ▟▄████▄▙', pad-4, plain-['terminusdb-store v', Store_Version]],
-        [face-'▝▙▟████▙▟▘', pad-3, plain-'docs  ', underline-'https://terminusdb.com/docs'],
+        [face-'▝▙▟████▙▟▘', pad-3, underline-'https://terminusdb.com/docs'],
         [feet-' ▄▟▖  ▗▙▄']
     ].
 

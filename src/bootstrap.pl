@@ -68,6 +68,7 @@ user:resource(plugins, 'builtin_plugins').
 :- use_module(library(random)).
 :- use_module(library(readutil)).
 :- use_module(library(pcre)).
+:- use_module(library(lists), [member/2]).
 :- use_module(library(ordsets)).
 :- use_module(library(pairs)).
 :- use_module(library(aggregate)).
