@@ -9,6 +9,7 @@
 :- use_module(library(apply)).
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
+:- use_module(library(dicts), [dict_keys/2]).
 :- use_module(library(option)).
 
 :- use_module(core(util)).
@@ -37,8 +38,11 @@
                   database_prefixes/2,
                   delete_document/3,
                   get_document/3,
+                  get_schema_document/3,
+                  id_schema_json/3,
                   insert_document/3,
                   insert_document/4,
+                  rdf_list_list/3,
                   replace_document/2,
                   replace_document/5
               ]).
@@ -78,26 +82,213 @@ cycle_context(Context, New_Context, New_Transaction_Object, Validation_Object) :
 
     create_context(New_Transaction_Object, New_Context).
 
-make_graph_validation_object_appear_as_changed(Graph_Validation_Object, New_Graph_Validation_Object) :-
-    % TODO actually do a super awesome check to see if the last layer is different and if so set changed to true
-    New_Graph_Validation_Object = Graph_Validation_Object.put(changed, true).
-
-make_validation_object_appear_as_changed(Validation_Object, New_Validation_Object) :-
-    maplist(make_graph_validation_object_appear_as_changed,
+% A replayed commit is already written when it is validated, so its graphs do
+% not show as changed. A graph that has the layer of the parent commit is left
+% alone by the commit; the triples of that layer are an earlier change.
+mark_changes_of_commit(Repo_Context, Commit_Uri, Validation_Object, New_Validation_Object) :-
+    maplist(mark_graph_changes(Repo_Context, Commit_Uri, schema),
             Validation_Object.schema_objects,
             Schema_Objects),
-    maplist(make_graph_validation_object_appear_as_changed,
+    maplist(mark_graph_changes(Repo_Context, Commit_Uri, instance),
             Validation_Object.instance_objects,
             Instance_Objects),
-    maplist(make_graph_validation_object_appear_as_changed,
-            Validation_Object.inference_objects,
-            Inference_Objects),
+    New_Validation_Object = (Validation_Object.put(_{ schema_objects: Schema_Objects,
+                                                      instance_objects: Instance_Objects })).
 
-    Objects = _{ instance_objects: Instance_Objects,
-                 schema_objects: Schema_Objects,
-                 inference_objects: Inference_Objects },
+% The replay writes triples, so all of them need the check and not only the
+% links between documents.
+mark_graph_changes(Repo_Context, Commit_Uri, Type, Graph, New_Graph) :-
+    (   validation_object_has_layer(Graph),
+        \+ has_layer_of_parent(Repo_Context, Commit_Uri, Type),
+        graph_inserts_deletes(Graph.put(changed, true), Inserts, Deletes),
+        Inserts + Deletes > 0
+    ->  Changed = true
+    ;   Changed = false
+    ),
+    New_Graph = Graph.put(_{ changed: Changed, triple_update: true }).
 
-    New_Validation_Object = (Validation_Object.put(Objects)).
+has_layer_of_parent(Repo_Context, Commit_Uri, Type) :-
+    layer_uri_for_commit(Repo_Context, Commit_Uri, Type, Layer_Uri),
+    commit_uri_to_parent_uri(Repo_Context, Commit_Uri, Parent_Uri),
+    layer_uri_for_commit(Repo_Context, Parent_Uri, Type, Layer_Uri),
+    !.
+
+% class_conflicts(+Repo_Context, +Head_Uri, +Commit_Uri, -Witnesses) is det.
+%
+% A change can also be lost without a second value: the replay of a deletion
+% takes the class with what the other branch did to it, and a change of a class
+% that is gone has no effect. So each class that the commit changes is compared
+% in three states: before the commit, after it, and at the head it goes onto.
+class_conflicts(Repo_Context, Head_Uri, Commit_Uri, Witnesses) :-
+    (   commit_uri_to_parent_uri(Repo_Context, Commit_Uri, Parent_Uri),
+        layer_uri_for_commit(Repo_Context, Parent_Uri, schema, Parent_Layer_Uri),
+        \+ layer_uri_for_commit(Repo_Context, Commit_Uri, schema, Parent_Layer_Uri)
+    ->  maplist(commit_transaction(Repo_Context), [Parent_Uri, Commit_Uri, Head_Uri],
+                [Before, After, Head]),
+        findall(Class, changed_class(Before, After, Class), Classes0),
+        sort(Classes0, Classes),
+        findall(Witness,
+                (   member(Class, Classes),
+                    class_state(Before, Class, Old),
+                    class_state(After, Class, New),
+                    class_state(Head, Class, Ours),
+                    class_conflict(Old, New, Ours, Type, Property),
+                    Witness = witness{ '@type' : Type, class : Class, property : Property }),
+                Found),
+        sort(Found, Witnesses)
+    ;   Witnesses = []).
+
+commit_transaction(Repo_Context, Commit_Uri, Transaction) :-
+    commit_id_uri(Repo_Context, Commit_Id, Commit_Uri),
+    commit_query_context(Repo_Context, Commit_Id, Transaction, _).
+
+changed_class(Before, After, Class) :-
+    database_schema(After, Schema),
+    (   xrdf_added(Schema, Node, _, _),
+        schema_node_owner(Schema, Node, Class)
+    ;   xrdf_deleted(Schema, Node, _, _),
+        database_schema(Before, Schema_Before),
+        schema_node_owner(Schema_Before, Node, Class)).
+
+class_state(Transaction, Class, State) :-
+    (   Class == 'terminusdb://context'
+    ->  get_schema_document(Transaction, '@context', State)
+    ;   database_schema(Transaction, Schema),
+        id_schema_json(Schema, Class, State)
+    ->  true
+    ;   State = gone).
+
+% A class that becomes an enumeration is gone as a class.
+class_conflict(Old, New, Ours, Type, Property) :-
+    is_dict(Old),
+    (   is_gone(Old, New)
+    ->  \+ is_gone(Old, Ours),
+        Type = schema_deleted_by_one_branch,
+        changed_part(Old, Ours, Property)
+    ;   is_gone(Old, Ours)
+    ->  Type = schema_deleted_by_one_branch,
+        changed_part(Old, New, Property)
+    ;   Type = schema_changed_by_both_branches,
+        (   removed_and_changed(Old, New, Ours, Property)
+        ;   removed_and_changed(Old, Ours, New, Property))).
+
+is_gone(_, gone) :- !.
+is_gone(Old, State) :-
+    Old.'@type' \== State.'@type'.
+
+changed_part(Old, State, Property) :-
+    dict_keys(Old, Old_Keys),
+    dict_keys(State, Keys),
+    ord_union(Old_Keys, Keys, All),
+    member(Property, All),
+    \+ same_part(Property, Old, State).
+
+same_part(Property, Old, State) :-
+    get_dict(Property, Old, Old_Value),
+    get_dict(Property, State, Value),
+    same_value(Property, Old_Value, Value).
+
+% The parents, the groups of choices and the languages have no order.
+same_value(Property, Old, New) :-
+    memberchk(Property, ['@inherits', '@oneOf', '@documentation']),
+    is_list(Old),
+    is_list(New),
+    !,
+    msort(Old, Sorted),
+    msort(New, Sorted).
+same_value(_, Value, Value).
+
+% The parents and the groups of choices of the two branches go together.
+removed_and_changed(Old, One, Other, Property) :-
+    get_dict(Key, Old, Old_Value),
+    \+ memberchk(Key, ['@inherits', '@oneOf']),
+    get_dict(Key, Other, Other_Value),
+    (   get_dict(Key, One, One_Value)
+    ->  memberchk(Key, ['@documentation', '@properties', '@values']),
+        is_dict(Old_Value),
+        is_dict(One_Value),
+        is_dict(Other_Value),
+        removed_and_changed(Old_Value, One_Value, Other_Value, Property)
+    ;   \+ same_value(Key, Old_Value, Other_Value),
+        Property = Key).
+
+% schema_conflicts(+Repo_Context, +Commit_Id, +Transaction, +Validation_Object, -Witnesses) is det.
+%
+% The replay of a schema change writes triples, so when both branches changed
+% the same part of a class, a value of each branch stays, and a reader takes
+% one of them. Witnesses names those parts. Commit_Id is the commit before its
+% replay: values that stand together in its schema are no conflict.
+schema_conflicts(Repo_Context, Commit_Id, Transaction, Validation_Object, Witnesses) :-
+    (   member(Graph, Validation_Object.schema_objects),
+        Graph.changed == true
+    ->  commit_query_context(Repo_Context, Commit_Id, Before_Replay, _),
+        database_schema(Before_Replay, Schema_Before),
+        database_schema(Transaction, Schema),
+        findall(Witness, schema_conflict(Schema, Schema_Before, Witness), Found),
+        sort(Found, Witnesses)
+    ;   Witnesses = []).
+
+schema_conflict(Schema, Schema_Before, Witness) :-
+    xrdf_added(Schema, Node, Property, New),
+    xrdf(Schema, Node, Property, Old),
+    Old \== New,
+    \+ xrdf(Schema_Before, Node, Property, Old),
+    values_conflict(Property, Schema, New, Old, Property_Name),
+    schema_node_owner(Schema, Node, Class),
+    Witness = witness{ '@type' : schema_changed_by_both_branches,
+                       class : Class,
+                       property : Property_Name }.
+
+% These properties can have several values, which conflict when they are about
+% the same thing.
+values_conflict(Property, Schema, New, Old, Name) :-
+    member(Local, [inherits, documentation, oneOf, prefix_pair]),
+    global_prefix_expand(sys:Local, Property),
+    !,
+    several_values_conflict(Local, Schema, New, Old, Name).
+values_conflict(Property, Schema, New, Old, Name) :-
+    \+ same_list(Schema, New, Old),
+    schema_property_name(Property, Name).
+
+several_values_conflict(oneOf, Schema, New, Old, '@oneOf') :-
+    global_prefix_expand(rdf:type, Type),
+    xrdf(Schema, New, Choice, _),
+    Choice \== Type,
+    xrdf(Schema, Old, Choice, _),
+    !.
+several_values_conflict(prefix_pair, Schema, New, Old, Name) :-
+    xrdf(Schema, New, sys:prefix, Prefix),
+    xrdf(Schema, Old, sys:prefix, Prefix),
+    Prefix = Name^^_.
+
+% A class that is written again has a new list for each list in it, so two lists
+% with the same members say the same.
+same_list(Schema, New, Old) :-
+    atom(New),
+    atom(Old),
+    rdf_list_list(Schema, New, Members),
+    rdf_list_list(Schema, Old, Members),
+    !.
+
+schema_property_name(Property, Name) :-
+    global_prefix_expand(sys:'', Sys),
+    atom_concat(Sys, Local, Property),
+    !,
+    atom_concat('@', Local, Name).
+schema_property_name(Property, '@type') :-
+    global_prefix_expand(rdf:type, Property),
+    !.
+schema_property_name(Property, Property).
+
+% The key, the documentation and the metadata of a class have nodes of their own.
+schema_node_owner(Schema, Node, Owner) :-
+    (   xrdf(Schema, Node, rdf:type, Type),
+        member(Name, ['Class', 'TaggedUnion', 'Enum', 'Foreign', 'Context']),
+        global_prefix_expand(sys:Name, Type)
+    ->  Owner = Node
+    ;   xrdf(Schema, Parent, _, Node)
+    ->  schema_node_owner(Schema, Parent, Owner)
+    ;   Owner = Node).
 
 apply_commit_chain(Our_Repo_Context, _Their_Repo_Context, Us_Commit_Uri, _Author, _Auth_Object, _Resolution, [], [], Us_Commit_Uri, Our_Repo_Context, []) :-
     !,
@@ -130,11 +321,18 @@ apply_commit_chain(Our_Repo_Context, Their_Repo_Context, Us_Commit_Uri, Author, 
 
     transaction_objects_to_validation_objects([Our_Commit_Transaction], [Our_Commit_Validation_Object_Unchanged]),
 
-    make_validation_object_appear_as_changed(Our_Commit_Validation_Object_Unchanged,
-                                             Our_Commit_Validation_Object),
+    mark_changes_of_commit(Our_Repo_Context2, New_Commit_Uri,
+                           Our_Commit_Validation_Object_Unchanged,
+                           Our_Commit_Validation_Object),
 
     % validate the branch context
-    validate_validation_objects([Our_Commit_Validation_Object], Witnesses),
+    class_conflicts(Our_Repo_Context, Us_Commit_Uri, Their_Commit_Uri, Class_Conflicts),
+    schema_conflicts(Our_Repo_Context, Their_Commit_Id, Our_Commit_Transaction,
+                     Our_Commit_Validation_Object, Value_Conflicts),
+    append(Class_Conflicts, Value_Conflicts, Conflicts),
+    (   Conflicts = []
+    ->  validate_validation_objects([Our_Commit_Validation_Object], Witnesses)
+    ;   Witnesses = Conflicts),
 
     % if it validates, yay! continue to the next commit (see below)
 
@@ -1317,6 +1515,50 @@ test(rebase_schema_only_commit_keeps_instance,
     [t(a,b,c),
      t(d,e,f),
      t(j,k,l)] = Triples.
+
+store_without_validation(Descriptor, Goal) :-
+    create_context(Descriptor, commit_info{author:"test",message:"unchecked"}, Context),
+    ask(Context, Goal),
+    query_context_transaction_objects(Context, Transactions),
+    transaction_objects_to_validation_objects(Transactions, Validations),
+    commit_validation_objects(Validations, _).
+
+test(rebase_instance_commit_checks_the_documents_it_writes,
+     [setup((setup_temp_store(State),
+             create_db_with_empty_schema("admin", "foo"))),
+      cleanup(teardown_temp_store(State))
+     ])
+:-
+    % The stored misfit is no concern of a commit which leaves both the schema
+    % and that document alone.
+    Master_Path = "admin/foo",
+    resolve_absolute_string_descriptor(Master_Path, Master_Descriptor),
+    with_test_transaction(Master_Descriptor, C1,
+                          insert_schema_document(C1, _{ '@id' : "Thing",
+                                                        '@type' : "Class",
+                                                        '@key' : _{ '@type' : "Lexical",
+                                                                    '@fields' : ["name"] },
+                                                        name : "xsd:string" })),
+    with_test_transaction(Master_Descriptor, C2,
+                          insert_document(C2, _{ '@type' : "Thing", name : "misfit" }, _)),
+    store_without_validation(Master_Descriptor,
+                             insert('Thing/misfit', '@schema':name, "second"^^xsd:string)),
+
+    Second_Path = "admin/foo/local/branch/second",
+    super_user_authority(Auth),
+    branch_create(system_descriptor{}, Auth, Second_Path, branch(Master_Path), _),
+    resolve_absolute_string_descriptor(Second_Path, Second_Descriptor),
+    with_test_transaction(Master_Descriptor, C3,
+                          insert_document(C3, _{ '@type' : "Thing", name : "main" }, _)),
+    with_test_transaction(Second_Descriptor, C4,
+                          insert_document(C4, _{ '@type' : "Thing", name : "second" }, _)),
+
+    rebase_on_branch(system_descriptor{}, Auth, Second_Path, Master_Path, "rebaser", [], some(_), _, _),
+
+    findall(Id,
+            ask(Second_Descriptor, isa(Id, 'Thing')),
+            Ids),
+    sort(Ids, ['Thing/main', 'Thing/misfit', 'Thing/second']).
 
 test(rebase_conflict,
      [
