@@ -1,6 +1,7 @@
 :- module(webserver_graphql_subs, []).
 
 :- use_module(core(plugin_api)).
+:- use_module(core(util/test_utils), [with_log_level/2]).
 :- use_module(core(account), [assert_read_access/4]).
 :- use_module(core(triple), [xrdf_deleted/4, xrdf/4, database_instance/2,
                             xsd_version_param/2, with_xsd_version/2]).
@@ -1620,7 +1621,9 @@ test(sse_data_line_format) :-
 %% hook clause — the same call the dispatcher makes on stream teardown.
 test(stream_closed_retracts_dead_subscription,
      [setup(setup_sse_test_streams), cleanup(cleanup_cohorts)]) :-
-    appserver_hooks:stream_closed(dead_stream),
+    % The atom stream ids are deliberate — the type errors they cause in
+    % unsubscribe/release are correct production logging, noise here.
+    with_log_level('OFF', appserver_hooks:stream_closed(dead_stream)),
     \+ webserver_graphql_subs:graphql_sse_subscription(dead_stream, _, _, _),
     %% The other stream's entry is untouched.
     webserver_graphql_subs:graphql_sse_subscription(alive_stream, _, _, _).
@@ -1629,7 +1632,7 @@ test(stream_closed_retracts_dead_subscription,
 %% unregisters the cohort.
 test(cleanup_sse_stream_retracts_subscription,
      [setup(setup_sse_test_streams), cleanup(cleanup_cohorts)]) :-
-    cleanup_sse_stream(alive_stream),
+    with_log_level('OFF', cleanup_sse_stream(alive_stream)),
     \+ webserver_graphql_subs:graphql_sse_subscription(alive_stream, _, _, _),
     %% The other stream should still be present.
     webserver_graphql_subs:graphql_sse_subscription(dead_stream, _, _, _).

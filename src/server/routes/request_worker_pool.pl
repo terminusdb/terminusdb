@@ -2145,12 +2145,13 @@ test(handle_pipe_work_setup_failure_leaves_no_active_pipe,
     stream_property(S2, file_no(OutFd)),
     close(S1),
     close(S2),
-    ignore(catch(
-        request_worker_pool:handle_pipe_work(
-            _{method:"POST", path:"/", headers:_{}},
-            mod, handler, InFd, OutFd, false, req_leak),
-        _Error,
-        true)),
+    with_quiet_user_error(
+        ignore(catch(
+            request_worker_pool:handle_pipe_work(
+                _{method:"POST", path:"/", headers:_{}},
+                mod, handler, InFd, OutFd, false, req_leak),
+            _Error,
+            true))),
     assertion(\+ request_worker_pool:active_pipe(OutFd, _, _)),
     delete_file(Tmp1),
     delete_file(Tmp2).
@@ -2453,10 +2454,14 @@ test(dispatch_indexer_request_does_not_mark_busy) :-
     stop_request_worker_pool,
     init_request_worker_pool(1),
     retractall(request_worker_pool:worker_busy(_, _)),
-    dispatch_indexer_request(_{method:"POST"}, mod, handler, 9998, 9999,
-                             false, idx_req1),
+    % The worker executes mod:handler asynchronously — the quiet window
+    % must outlast the settle, not just the dispatch.
+    with_quiet_user_error(
+        (   dispatch_indexer_request(_{method:"POST"}, mod, handler, 9998, 9999,
+                                     false, idx_req1),
+            sleep(0.2)
+        )),
     assertion(\+ request_worker_pool:worker_busy(indexer_worker_1, _)),
-    sleep(0.1),
     assertion(\+ request_worker_pool:worker_busy(indexer_worker_1, _)),
     stop_request_worker_pool.
 
@@ -2475,7 +2480,10 @@ test(dispatch_request_marks_busy_on_ordinary_workers_only) :-
                   [detached(false), alias(test_idx_alias)]),
     assertz(request_worker_pool:indexer_queue(IQ)),
     assertz(request_worker_pool:worker(IQ, IT, indexer_worker_1)),
-    dispatch_request(_{method:"GET"}, mod, handler, 9998, 9999, false),
+    with_quiet_user_error(
+        (   dispatch_request(_{method:"GET"}, mod, handler, 9998, 9999, false),
+            sleep(0.2)
+        )),
     assertion(request_worker_pool:worker_busy(test_rr_worker, _)),
     assertion(\+ request_worker_pool:worker_busy(indexer_worker_1, _)),
     stop_request_worker_pool.
@@ -2483,7 +2491,8 @@ test(dispatch_request_marks_busy_on_ordinary_workers_only) :-
 test(dispatch_indexer_request_fails_loud_without_pool,
      [throws(error(no_indexer_worker_available, _))]) :-
     stop_request_worker_pool,
-    dispatch_indexer_request(_{method:"POST"}, mod, handler, 1, 2, false, req).
+    with_quiet_user_error(
+        dispatch_indexer_request(_{method:"POST"}, mod, handler, 1, 2, false, req)).
 
 test(stop_request_worker_pool_is_idempotent) :-
     stop_request_worker_pool,

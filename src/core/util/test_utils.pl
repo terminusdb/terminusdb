@@ -43,6 +43,7 @@
               with_test_transaction/3,
               with_test_transaction/4,
               with_quiet_user_error/1,
+              with_log_level/2,
 
               write_schema_string/2,
               write_schema/2,
@@ -119,13 +120,33 @@
 test_format(Goal, Format, Args) :-
     print_message(testing, test_format(Goal, Format, Args)).
 
+:- meta_predicate with_log_level(+, 0).
+
+%!  with_log_level(+Level, :Goal) is det
+%
+%   Run Goal with the process log threshold set to Level ('OFF' silences
+%   everything), restoring the previous level afterwards. Stream
+%   redirection cannot silence output from spawned threads — threads do
+%   not inherit their creator's stream aliases — so tests that
+%   deliberately trigger error paths in background workers must suppress
+%   at the log filter instead.
+%
+with_log_level(Level, Goal) :-
+    setup_call_cleanup(
+        terminus_config:set_log_level(Level),
+        Goal,
+        terminus_config:clear_log_level).
+
 :- meta_predicate with_quiet_user_error(0).
 
 %!  with_quiet_user_error(:Goal) is det
 %
-%   Run Goal with `user_error` redirected to a memory file.
-%   Suppresses expected json_log/format output from tests that
-%   deliberately trigger error paths. The alias is restored on
+%   Run Goal with expected error output suppressed: user_error is
+%   redirected to a memory file and the log threshold is set to 'OFF'.
+%   Both halves are needed — the stream redirect covers direct format/2
+%   writes in the calling thread, but threads do not inherit their
+%   creator's stream aliases, so output from spawned workers can only be
+%   suppressed at the log filter. The alias and level are restored on
 %   completion, failure or exception.
 %
 %   A memory file is used so no OS fd is allocated — real files can
@@ -137,12 +158,16 @@ with_quiet_user_error(Goal) :-
     new_memory_file(MemFile),
     open_memory_file(MemFile, write, NullStream),
     setup_call_cleanup(
-        set_stream(NullStream, alias(user_error)),
-        Goal,
-        (   close(NullStream),
-            set_stream(OldErr, alias(user_error)),
-            free_memory_file(MemFile)
-        )
+        terminus_config:set_log_level('OFF'),
+        setup_call_cleanup(
+            set_stream(NullStream, alias(user_error)),
+            Goal,
+            (   close(NullStream),
+                set_stream(OldErr, alias(user_error)),
+                free_memory_file(MemFile)
+            )
+        ),
+        terminus_config:clear_log_level
     ).
 
 :- multifile prolog:message//1.
