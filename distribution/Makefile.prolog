@@ -89,6 +89,22 @@ else
 	  -f src/interactive.pl
 endif
 
+# CI parallelisation: each shard runs every suite whose sorted position is
+# congruent to SHARD modulo SHARDS. check-shards independently verifies that
+# the shards are disjoint, non-empty and cover every suite — the guard
+# against silently lost coverage.
+.PHONY: test-shard
+test-shard: $(RUST_TARGET)
+	TERMINUSDB_LOG_LEVEL=$(TERMINUSDB_LOG_LEVEL) $(SWIPL) \
+	  -g "use_module('distribution/test_shard.pl'), run_shard($(SHARD), $(SHARDS))" \
+	  -f src/interactive.pl
+
+.PHONY: check-shards
+check-shards:
+	TERMINUSDB_LOG_LEVEL=$(TERMINUSDB_LOG_LEVEL) $(SWIPL) \
+	  -g "use_module('distribution/test_shard.pl'), check_shards($(SHARDS))" \
+	  -f src/interactive.pl
+
 .PHONY: download-lint
 download-lint: $(SWIPL_LINT_PATH)
 

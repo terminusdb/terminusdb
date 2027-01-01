@@ -145,13 +145,29 @@ jobs:
             src/rust/.last-dist
 
   unit-tests:
-    name: "Unit Tests (${{ matrix.os }})"
+    # Suites are split round-robin across shard legs — see
+    # distribution/test_shard.pl. shard and shards travel as a pair so the
+    # modulo split stays consistent within every leg; check-shards verifies
+    # disjoint, non-empty, full coverage before the leg runs anything. When
+    # changing the shard count, every entry's shards value changes with it.
+    name: "Unit Tests (${{ matrix.os }}, shard ${{ matrix.shard }})"
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-26.04
+            shard: 0
+            shards: 4
+          - os: ubuntu-26.04
+            shard: 1
+            shards: 4
+          - os: ubuntu-26.04
+            shard: 2
+            shards: 4
+          - os: ubuntu-26.04
+            shard: 3
+            shards: 4
           # macOS is paused, not erased: reinstate when GitHub macOS
           # runners are viable again. The swipl install step and the
           # static-binary pipeline are Linux-only and need a macOS path
@@ -188,8 +204,11 @@ jobs:
       - name: Make binary executable
         run: chmod +x terminusdb
 
+      - name: Verify shard coverage
+        run: make check-shards SHARDS=${{ matrix.shards }}
+
       - name: Unit tests
-        run: make test
+        run: make test-shard SHARD=${{ matrix.shard }} SHARDS=${{ matrix.shards }}
 
   inter-tests:
     name: "Integration Tests (${{ matrix.os }}, ${{ matrix.suite }})"

@@ -225,6 +225,14 @@ dashboard:
 test:
 	@$(MAKE) -f distribution/Makefile.prolog $@
 
+.PHONY: test-shard
+test-shard:
+	@$(MAKE) -f distribution/Makefile.prolog $@ SHARD=$(SHARD) SHARDS=$(SHARDS)
+
+.PHONY: check-shards
+check-shards:
+	@$(MAKE) -f distribution/Makefile.prolog $@ SHARDS=$(SHARDS)
+
 # Run the integration tests in node. The suite slicing lives in the npm
 # scripts (tests/package.json) — CI invokes them directly, so the Makefile
 # delegates rather than re-implementing the split.
