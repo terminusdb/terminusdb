@@ -1,5 +1,9 @@
 name: Binary Release
 
+# Publishes the single-file static binaries as release assets. The binaries
+# come from the same reusable workflow that builds and CLI-tests them on
+# every push/PR, so release assets and CI artifacts are one lineage.
+
 on:
   push:
     tags:
@@ -7,74 +11,8 @@ on:
 
 jobs:
   build:
-    name: Build linux/${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            arch: amd64
-            integration: true
-          - os: ubuntu-24.04-arm
-            arch: arm64
-            integration: false
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Build binary
-        run: |
-          docker build --build-arg TERMINUSDB_GIT_HASH="$GITHUB_SHA" -f docker/release/Dockerfile --target export --output type=local,dest=dist .
-
-      - name: Inspect binary
-        run: |
-          file dist/terminusdb
-          ldd dist/terminusdb || true
-
-      - name: Run CLI integration tests
-        if: ${{ matrix.integration }}
-        run: |
-          set -e
-          storage="$GITHUB_WORKSPACE/storage/test-server"
-          mkdir -p "$storage"
-          TERMINUSDB_SERVER_DB_PATH="$storage" dist/terminusdb store init
-          TERMINUSDB_SERVER_DB_PATH="$storage" dist/terminusdb serve > server.log 2>&1 &
-          echo $! > server.pid
-
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:6363/api/ok > /dev/null 2>&1; then
-              break
-            fi
-            if [ "$i" = 30 ]; then
-              cat server.log
-              exit 1
-            fi
-            sleep 1
-          done
-
-          export TERMINUSDB_EXEC_PATH="$GITHUB_WORKSPACE/dist/terminusdb"
-          cd tests
-          npm ci --ignore-scripts
-          npx mocha test/cli-clone-push-pull.js
-
-      - name: Stop test server
-        if: ${{ matrix.integration && always() }}
-        run: kill "$(cat server.pid)" 2>/dev/null || true
-
-      - name: Package binary
-        run: |
-          mkdir artifact
-          cp dist/terminusdb "artifact/terminusdb-linux-${{ matrix.arch }}"
-          cd artifact
-          sha256sum "terminusdb-linux-${{ matrix.arch }}" > "terminusdb-linux-${{ matrix.arch }}.sha256"
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: terminusdb-linux-${{ matrix.arch }}
-          path: artifact/
+    name: Build and test static binaries
+    uses: ./.github/workflows/static-binary.yml
 
   publish:
     name: Publish release assets
@@ -85,7 +23,7 @@ jobs:
 
     steps:
       - name: Download binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: terminusdb-linux-*
           merge-multiple: true

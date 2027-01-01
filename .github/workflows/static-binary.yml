@@ -1,0 +1,137 @@
+name: Static Binary
+
+# Reusable workflow building the single-file static binaries users actually
+# download. Called by native-build.yml on pushes/PRs (binaries available as
+# artifacts) and by binary-release.yml on tags (same binaries published as
+# release assets), so the artifact CI validates is the artifact users get.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build linux/${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build binary
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/release/Dockerfile
+          target: export
+          outputs: type=local,dest=dist
+          build-args: |
+            TERMINUSDB_GIT_HASH=${{ github.sha }}
+          cache-from: type=gha,scope=static-binary-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=static-binary-${{ matrix.arch }}
+
+      - name: Inspect binary
+        run: |
+          file dist/terminusdb
+          ldd dist/terminusdb || true
+
+      - name: Package binary
+        run: |
+          mkdir artifact
+          cp dist/terminusdb "artifact/terminusdb-linux-${{ matrix.arch }}"
+          cd artifact
+          sha256sum "terminusdb-linux-${{ matrix.arch }}" > "terminusdb-linux-${{ matrix.arch }}.sha256"
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: terminusdb-linux-${{ matrix.arch }}
+          path: artifact/
+          retention-days: 30
+
+  cli-tests:
+    name: "CLI Tests (linux/${{ matrix.arch }})"
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download binary artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: terminusdb-linux-${{ matrix.arch }}
+          path: dist
+
+      - name: Make binary executable
+        run: chmod +x "dist/terminusdb-linux-${{ matrix.arch }}"
+
+      - name: Verify checksum
+        run: cd dist && sha256sum -c "terminusdb-linux-${{ matrix.arch }}.sha256"
+
+      - name: Start static binary server
+        run: |
+          set -e
+          binary="$GITHUB_WORKSPACE/dist/terminusdb-linux-${{ matrix.arch }}"
+          storage="$GITHUB_WORKSPACE/storage/test-server"
+          mkdir -p "$storage"
+          TERMINUSDB_SERVER_DB_PATH="$storage" "$binary" store init
+          TERMINUSDB_SERVER_DB_PATH="$storage" "$binary" serve > server.log 2>&1 &
+          echo $! > server.pid
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:6363/api/ok > /dev/null 2>&1; then
+              break
+            fi
+            if [ "$i" = 30 ]; then
+              cat server.log
+              exit 1
+            fi
+            sleep 1
+          done
+
+      - name: Verify embedded apps are served
+        run: |
+          for path in /ping /dashboard/ /app/admin/ /app/data/; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:6363$path")
+            if [ "$code" != 200 ]; then
+              echo "$path returned $code, expected 200"
+              exit 1
+            fi
+          done
+
+      - name: Install NodeJS
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Run CLI tests
+        run: |
+          export TERMINUSDB_EXEC_PATH="$GITHUB_WORKSPACE/dist/terminusdb-linux-${{ matrix.arch }}"
+          cd tests
+          npm ci
+          npm run test-cli
+
+      - name: Stop test server
+        if: ${{ always() }}
+        run: kill "$(cat server.pid)" 2>/dev/null || true
