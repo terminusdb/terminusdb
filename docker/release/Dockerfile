@@ -7,6 +7,10 @@
 ARG SWIPL_VERSION=11.0.4
 ARG SWIPL_SHA256=d25db049f58846c5c3faed19501c0c004d13c568ac5b6e1798357efac6690bb6
 
+# ubuntu 22.04 is deliberate, not stale: the binary links glibc dynamically,
+# so the build base sets the minimum glibc of every machine the artifact can
+# run on. 22.04 keeps releases usable on older enterprise distros (debian 12,
+# ubuntu 22.04/24.04). Do not upgrade without deciding to drop them.
 FROM ubuntu:22.04 AS swipl-static
 ARG SWIPL_VERSION
 ARG SWIPL_SHA256
@@ -60,7 +64,7 @@ RUN libdir=$(swipl --dump-runtime-variables | sed -n 's/^PLLIBDIR="\(.*\)";.*/\1
   && ar crs "$libdir/libswipl.a"
 
 # Build the dashboard's generated asset (converts openapi.yaml to JSON).
-FROM node:22-slim AS dashboard-build
+FROM node:26-slim AS dashboard-build
 WORKDIR /app/dashboard
 COPY dashboard/package.json dashboard/package-lock.json ./
 RUN npm ci --omit=dev
