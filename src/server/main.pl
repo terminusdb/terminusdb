@@ -299,7 +299,7 @@ print_welcome_banner(Version, ProductName, Argv, Iso, ListenSpec) :-
           [ProductName, Version, ListenSpec, Version, Visible, Iso]).
 print_welcome_banner(Version, ProductName, Argv, Iso, ListenSpec) :-
     welcome_banner_lines(Version, ProductName, Argv, Iso, ListenSpec, Lines),
-    forall(member(Line, [''|Lines]), format(user_error, '~s~n', [Line])),
+    forall(member(Line, Lines), format(user_error, '~s~n', [Line])),
     nl(user_error).
 
 % Unset options are unbound variables or false in the parsed argument

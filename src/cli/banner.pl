@@ -22,8 +22,7 @@ print_banner :-
     ignore(catch(
         (   banner_lines(greeting, Lines),
             color_mode(Mode),
-            forall(member(Line, Lines), print_line(Mode, Line)),
-            nl(user_error)
+            forall(member(Line, Lines), print_line(Mode, Line))
         ),
         _, true)).
 print_banner.
@@ -41,10 +40,7 @@ print_banner(Banner_Mode, Shown) :-
     ->  ignore(catch(
             (   banner_lines(Banner_Mode, Lines),
                 color_mode(Color_Mode),
-                forall(member(Line, Lines), print_line(Color_Mode, Line)),
-                (   Banner_Mode == version
-                ->  true
-                ;   nl(user_error))
+                forall(member(Line, Lines), print_line(Color_Mode, Line))
             ),
             _, true)),
         Shown = true
