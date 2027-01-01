@@ -26,6 +26,10 @@
 
 ## TerminusDB is a Knowledge Graph Database with Version Control
 
+<p align="center">
+  <img src="docs/images/intro-demo.gif" alt="TerminusDB CLI: clone, branch, edit, see the diff, merge, then ask Claude about the data over MCP" width="720">
+</p>
+
 Traditional labelled property and RDF knowledge graphs are way hard to understand for the rest of us because they don't process like objects do in our software.
 
 TerminusDB is a powerful and easy to learn knowledge graph database with version control that uses the plain JSON and HTTP protocols you already know. Store one JSON document at a time.
