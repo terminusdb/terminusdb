@@ -81,5 +81,5 @@ jobs:
         continue-on-error: true
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features --manifest-path=src/rust/Cargo.toml
+          args: --all-features --all-targets --manifest-path=src/rust/Cargo.toml
             
