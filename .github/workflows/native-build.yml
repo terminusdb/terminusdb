@@ -56,9 +56,12 @@ jobs:
   # The single-file static binaries are built and CLI-tested on both
   # architectures in the reusable workflow; the same artifacts are what
   # binary-release.yml publishes on tags.
+  # Artifact lanes wait for the correctness proof: a static binary built
+  # for code that fails its tests is wasted compute, and at pull request
+  # pace the wasted lane congests the shared runners for every other PR.
   static-binaries:
     name: "Static binaries (amd64 + arm64)"
-    needs: changes
+    needs: [changes, unit-tests, inter-tests]
     if: ${{ needs.changes.outputs.relevant_changed == 'true' }}
     uses: ./.github/workflows/static-binary.yml
 
@@ -299,6 +302,7 @@ jobs:
   # image is exercised by the publish workflow instead of per-PR.
   docker-arm64:
     name: "ARM64 Image"
+    needs: [unit-tests, inter-tests]
     uses: ./.github/workflows/docker-arm64-build.yml
     with:
       run_tests: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
