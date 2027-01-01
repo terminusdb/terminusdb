@@ -34,14 +34,14 @@ describe('cli-banner', function () {
 
   it('prints no banner when output is piped', async function () {
     const r = await exec(`${util.terminusdbScript()} store init --key root --force`, { env: envs })
-    expect(r.stdout + r.stderr).to.not.include('▐')
+    expect(r.stdout + r.stderr).to.not.include('████')
     expect(r.stdout + r.stderr).to.not.include('\x1b')
     expect(r.stdout).to.match(/^Successfully initialised database/)
   })
 
   it('shows the banner in a terminal', async function () {
     const out = await execPty(['store', 'init', '--key', 'root', '--force'])
-    expect(out).to.include('▐▖')
+    expect(out).to.include('████')
     expect(out).to.include('TerminusDB')
     expect(out).to.include('terminusdb.com/docs')
     expect(out).to.include('\x1b')
@@ -49,20 +49,20 @@ describe('cli-banner', function () {
 
   it('prints the art without escape codes when NO_COLOR is set', async function () {
     const out = await execPty(['store', 'init', '--key', 'root', '--force'], { NO_COLOR: '1' })
-    expect(out).to.include('▐▖')
+    expect(out).to.include('████')
     expect(out).to.include('terminusdb.com/docs')
     expect(out).to.not.include('\x1b')
   })
 
   it('stays quiet when TERMINUSDB_NO_BANNER is set', async function () {
     const out = await execPty(['store', 'init', '--key', 'root', '--force'], { TERMINUSDB_NO_BANNER: '1' })
-    expect(out).to.not.include('▐▖')
+    expect(out).to.not.include('▗▖')
   })
 
   it('shows no banner when init fails in a terminal', async function () {
     await exec(`${util.terminusdbScript()} store init --key root --force`, { env: envs })
     const out = await execPty(['store', 'init', '--key', 'root'])
-    expect(out).to.not.include('▐▖')
+    expect(out).to.not.include('▗▖')
     expect(out).to.include('already')
   })
 
@@ -90,7 +90,7 @@ describe('cli-banner', function () {
   it('prints the version for -v without a banner when piped', async function () {
     const r = await exec(`${util.terminusdbScript()} -v`, { env: envs })
     expect(r.stdout).to.match(/^TerminusDB v/)
-    expect(r.stdout + r.stderr).to.not.include('▐')
+    expect(r.stdout + r.stderr).to.not.include('████')
   })
 
   it('folds version and store into the banner in a terminal', async function () {

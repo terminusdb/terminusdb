@@ -42,7 +42,9 @@ print_banner(Banner_Mode, Shown) :-
             (   banner_lines(Banner_Mode, Lines),
                 color_mode(Color_Mode),
                 forall(member(Line, Lines), print_line(Color_Mode, Line)),
-                nl(user_error)
+                (   Banner_Mode == version
+                ->  true
+                ;   nl(user_error))
             ),
             _, true)),
         Shown = true
@@ -74,16 +76,18 @@ banner_lines(greeting, Lines) :-
 banner_lines(version, Lines) :-
     terminusdb_version(Version),
     current_prolog_flag(terminusdb_git_hash, Git_Hash),
+    sub_atom(Git_Hash, 0, 8, _, Short_Hash),
     terminus_store_version(Store_Version),
     Lines = [
         [none-' ', grey-'▐▖', white-'▄▄▄▄', grey-'▗▌'],
-        [white-'▜█▀████', grey-'▀█▛', pad-3, bold-['TerminusDB v', Version, ' (', Git_Hash, ')']],
+        [white-'▜█▀████', grey-'▀█▛', pad-3, bold-['TerminusDB v', Version, ' (git ', Short_Hash, ')']],
         [face-' ▟▄████▄▙', pad-4, plain-['terminusdb-store v', Store_Version]],
         [face-'▝▙▟████▙▟▘', pad-3, underline-'https://terminusdb.com/docs'],
         [feet-' ▄▟▖  ▗▙▄']
     ].
 
 print_line(Mode, Segments) :-
+    write(user_error, '  '),
     forall(member(Segment, Segments), print_segment(Mode, Segment)),
     nl(user_error).
 
