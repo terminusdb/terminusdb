@@ -61,9 +61,13 @@ describe('cli-options', function () {
 
     before(function () {
       // TERMINUSDB_SERVER_DB_PATH wins over the store root variables, so
-      // it must be absent for these to mean anything.
+      // it must be absent for these to mean anything — and the docker
+      // test image exports TERMINUSDB_STORE itself, which would collide
+      // with the alias under test.
       storeEnvs = { ...process.env }
       delete storeEnvs.TERMINUSDB_SERVER_DB_PATH
+      delete storeEnvs.TERMINUSDB_STORE
+      delete storeEnvs.TERMINUSDB_STORAGE
     })
 
     it('store init --store initializes at the given root', async function () {
