@@ -42,8 +42,16 @@ main :-
     % Linux, plus AMFI kills on macOS for the unsigned extracted copy).
     % file_search_path(foreign) carries a candidate for every install
     % location this Makefile produces (see load_paths:add_rust_path/0).
+    % Single-file release builds set TERMINUSDB_EMBED_FOREIGN=true so the
+    % shared objects travel inside the binary; qsave extracts them to a
+    % temporary file when they load. Docker and snap ship the libraries
+    % on disk and keep the faster no_save startup.
+    (   getenv('TERMINUSDB_EMBED_FOREIGN', 'true')
+    ->  Foreign = save
+    ;   Foreign = no_save
+    ),
     qsave_program(terminusdb, [
-                      foreign(no_save),
+                      foreign(Foreign),
                       undefined(error),
                       toplevel(cli_toplevel),
                       autoload(true),  % Include all autoloaded modules for snap compatibility

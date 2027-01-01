@@ -80,8 +80,10 @@ COPY src src/
 COPY --from=rust-builder /app/rust/src/rust/librust.so src/rust/librust.so
 RUN rm -f /usr/bin/objcopy \
   && strip --strip-debug src/rust/librust.so \
-  && DIST=community make \
+  && TERMINUSDB_EMBED_FOREIGN=true DIST=community make \
   && smoke=$(mktemp -d /build/smoke.XXXXXX) \
+  && mv src/rust/librust.so src/rust/librust.so.hidden \
+  && mv /opt/swipl-static/lib/swipl/lib /opt/swipl-static/lib/swipl/lib.hidden \
   && cd "$smoke" \
   && /app/terminusdb/terminusdb --version \
   && /app/terminusdb/terminusdb store init \
