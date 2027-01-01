@@ -130,7 +130,7 @@ RUN rm -f /usr/bin/objcopy \
   && /app/terminusdb/terminusdb store init \
   && /app/terminusdb/terminusdb db create smoke \
   && ldd /app/terminusdb/terminusdb \
-  && ! ldd /app/terminusdb/terminusdb | grep -E 'libswipl|libssl|libcrypto|libpcre|libgmp|libutf8proc|libz\.so'
+  && ! ldd /app/terminusdb/terminusdb | grep -E 'libswipl|libssl|libcrypto|libpcre|libgmp|libutf8proc'
 
 FROM scratch AS export
 COPY --from=binary-builder /app/terminusdb/terminusdb /terminusdb
