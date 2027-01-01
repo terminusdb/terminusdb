@@ -26,14 +26,14 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v2
+        uses: docker/setup-buildx-action@v4
 
       # Embedded UI pins live in UI_VERSIONS — the single source of truth.
       - name: Read embedded UI versions
         run: grep -E '^TDB_(ADMIN|DATA)_VERSION=' UI_VERSIONS >> "$GITHUB_ENV"
 
       - name: Build and export
-        uses: docker/build-push-action@v3
+        uses: docker/build-push-action@v7
         with:
           context: .
           tags: terminusdb/terminusdb-server:local

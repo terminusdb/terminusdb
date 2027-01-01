@@ -45,7 +45,7 @@ jobs:
 
       - name: Set up QEMU
         if: ${{ inputs.image_platform == 'linux/arm64' }}
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: 'arm64'
 
