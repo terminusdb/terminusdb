@@ -46,9 +46,9 @@
  * Initialize flags shared by all main predicates.
  */
 initialize_flags :-
-    (   catch(git_hash(Git_Hash, []), _, false)
+    (   getenv('TERMINUSDB_GIT_HASH', Git_Hash)
     ->  true
-    ;   getenv('TERMINUSDB_GIT_HASH', Git_Hash)
+    ;   catch(git_hash(Git_Hash, []), _, false)
     ->  true
     ;   Git_Hash = null
     ),

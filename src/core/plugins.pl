@@ -76,6 +76,37 @@ plugin_dir_candidate(Path) :-
 plugin_dir_candidate(Path) :-
     plugin_path(Path).
 
+% Declared dynamic so the predicate exists even in builds that embed
+% nothing: without any clauses an undeclared predicate does not exist,
+% and even the guard call below would throw instead of failing.
+:- dynamic user:embedded_plugin_file/1.
+
+% When the plugins are embedded in the saved state they are
+% authoritative: load them from the resource archive and never from the
+% on-disk built-in directory, so the binary behaves identically wherever
+% it runs. User plugins may still load from disk afterwards. Development
+% builds do not embed plugins, so they fall through to disk loading.
+load_plugins :-
+    user:embedded_plugin_file(_),
+    !,
+    retractall(user:file_search_path(plugins, _)),
+    assertz(user:file_search_path(plugins, 'res://plugins')),
+    (   plugin_path(User_Dir),
+        exists_directory(User_Dir)
+    ->  assertz(user:file_search_path(plugins, User_Dir)),
+        Load_User = true
+    ;   Load_User = false
+    ),
+    findall(File, user:embedded_plugin_file(File), Embedded_Files),
+    sort(Embedded_Files, Sorted_Files),
+    forall(member(File, Sorted_Files),
+           (   atomic_list_concat(['res://plugins', File], '/', Path),
+               load_plugin_file(Path)
+           )),
+    (   Load_User = true
+    ->  load_plugins_from_dir(User_Dir)
+    ;   true
+    ).
 load_plugins :-
     plugin_dirs(Dirs),
     Dirs \= [],
@@ -103,7 +134,8 @@ load_plugins_from_dir(Path) :-
                 file_name_extension(_, '.pl', File),
                 directory_file_path(Path, File, Full_Path)
             ),
-            Plugin_Files),
+            Plugin_Files0),
+    sort(Plugin_Files0, Plugin_Files),
     forall(member(Full_Path, Plugin_Files),
            load_plugin_file(Full_Path)),
     load_foreign_plugins(Path, Files).

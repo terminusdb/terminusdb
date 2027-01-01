@@ -12,6 +12,7 @@ function create (agent, params) {
   const path = params.string('path', api.path.db(agent, params))
   const prefixes = params.object('prefixes')
   const schema = params.boolean('schema')
+  const isPublic = params.boolean('public')
   params.assertEmpty()
 
   const request = agent.post(path)
@@ -25,6 +26,9 @@ function create (agent, params) {
     }
     if (util.isDefined(schema)) {
       body.schema = schema
+    }
+    if (util.isDefined(isPublic)) {
+      body.public = isPublic
     }
     request.send(body)
   }

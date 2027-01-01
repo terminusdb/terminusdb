@@ -23,7 +23,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Install swi-prolog
-        run: ./.github/install-swi-prolog.sh 11.0.2
+        run: ./.github/install-swi-prolog.sh 11.0.4
 
       - name: Checkout tus
         uses: actions/checkout@v7
@@ -66,7 +66,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
       - name: Install swi-prolog
-        run: ./.github/install-swi-prolog.sh 11.0.2
+        run: ./.github/install-swi-prolog.sh 11.0.4
       - name: Install protobuf
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
       - uses: Swatinem/rust-cache@v2
@@ -81,5 +81,5 @@ jobs:
         continue-on-error: true
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          args: --all-features --manifest-path=src/rust/Cargo.toml
+          args: --all-features --all-targets --manifest-path=src/rust/Cargo.toml
             
