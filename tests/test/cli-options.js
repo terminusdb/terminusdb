@@ -55,4 +55,55 @@ describe('cli-options', function () {
       expect(r.stderr).to.match(new RegExp(errorPattern))
     })
   })
+
+  describe('storage location', function () {
+    let storeEnvs
+
+    before(function () {
+      // TERMINUSDB_SERVER_DB_PATH wins over the store root variables, so
+      // it must be absent for these to mean anything — and the docker
+      // test image exports TERMINUSDB_STORE itself, which would collide
+      // with the alias under test.
+      storeEnvs = { ...process.env }
+      delete storeEnvs.TERMINUSDB_SERVER_DB_PATH
+      delete storeEnvs.TERMINUSDB_STORE
+      delete storeEnvs.TERMINUSDB_STORAGE
+    })
+
+    it('store init --store initializes at the given root', async function () {
+      const root = path.join(__dirname, '..', `store-opt-${util.randomString()}`)
+      try {
+        const r = await exec(`${util.terminusdbScript()} store init --store ${root}`, { env: storeEnvs })
+        expect(r.stdout).to.match(/^Successfully initialised database/)
+        const stat = await fs.stat(path.join(root, 'db'))
+        expect(stat.isDirectory()).to.be.true
+      } finally {
+        await fs.rm(root, { recursive: true, force: true })
+      }
+    })
+
+    it('TERMINUSDB_STORAGE is an alias for TERMINUSDB_STORE', async function () {
+      const root = path.join(__dirname, '..', `store-alias-${util.randomString()}`)
+      try {
+        const r = await exec(`${util.terminusdbScript()} store init`, { env: { ...storeEnvs, TERMINUSDB_STORAGE: root } })
+        expect(r.stdout).to.match(/^Successfully initialised database/)
+        const stat = await fs.stat(path.join(root, 'db'))
+        expect(stat.isDirectory()).to.be.true
+      } finally {
+        await fs.rm(root, { recursive: true, force: true })
+      }
+    })
+
+    it('setting both store variables is an error', async function () {
+      const root = path.join(__dirname, '..', `store-conflict-${util.randomString()}`)
+      try {
+        await exec(`${util.terminusdbScript()} store init`, { env: { ...storeEnvs, TERMINUSDB_STORE: root, TERMINUSDB_STORAGE: root } })
+        expect.fail('init should have failed')
+      } catch (e) {
+        expect(e.stderr + e.stdout).to.match(/aliases for the same storage root/)
+      } finally {
+        await fs.rm(root, { recursive: true, force: true })
+      }
+    })
+  })
 })

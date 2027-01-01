@@ -29,6 +29,7 @@
  */
 
 :- use_module(literals).
+:- use_module(library(debug)).
 
 :- use_module(core(util)).
 :- use_module(core(triple/base_type)).
@@ -2836,17 +2837,19 @@ test(forty_nine_digit_fraction) :-
 test(negative_duration_rejected, [fail]) :-
     '$xdd':interval_parse("-P1D/2025-03-15", _).
 
+% The numbers are informational, not assertions — the debug channel keeps
+% them out of the test stream; visible with debug(xdd_ffi_bench).
 test(bench_ffi_vs_prolog, [true]) :-
     ffi_bench(20000, "2025-03-15T00:00:00+02:00", P),
-    format("ffi point tz        : ~3f us/call~n", [P]),
+    debug(xdd_ffi_bench, "ffi point tz        : ~3f us/call", [P]),
     ffi_bench(20000, "2025-01-01/2025-03-31", D),
-    format("ffi date/date       : ~3f us/call~n", [D]),
+    debug(xdd_ffi_bench, "ffi date/date       : ~3f us/call", [D]),
     ffi_bench(20000, "2025-01-01/P3M", DP),
-    format("ffi date/period     : ~3f us/call~n", [DP]),
+    debug(xdd_ffi_bench, "ffi date/period     : ~3f us/call", [DP]),
     ffi_bench(20000, "2025-01-01T00:00:00.111111111Z", F9),
-    format("ffi point frac9     : ~3f us/call~n", [F9]),
+    debug(xdd_ffi_bench, "ffi point frac9     : ~3f us/call", [F9]),
     ffi_bench(20000, "-13800000000-01-01/P380000Y", Deep),
-    format("ffi deep year D/P   : ~3f us/call~n", [Deep]).
+    debug(xdd_ffi_bench, "ffi deep year D/P   : ~3f us/call", [Deep]).
 
 ffi_bench(N, Lit, Micros) :-
     garbage_collect,

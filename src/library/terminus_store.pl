@@ -101,7 +101,8 @@
               process_rss_bytes/1
             ]).
 
-terminus_store_version('0.19.8').
+% Must match the terminus-store tag pinned in src/rust/Cargo.toml.
+terminus_store_version('0.23.1').
 
 % There is two ways that this library is used.
 % 1. Standalone - in this case we need to load the internal foreign library.
@@ -859,6 +860,17 @@ open_archive_store(Path, Store) :-
 :- begin_tests(terminus_store).
 
 :- use_module(library(filesex)).
+:- use_module(library(pcre)).
+
+test(store_version_matches_cargo_pin, []) :-
+    % The store version fact is a manually maintained copy of the
+    % terminus-store tag pinned in the rust build; this test fails
+    % when the two drift apart. Runs from the repository root like
+    % the rest of the suite.
+    terminus_store_version(Version),
+    read_file_to_string('src/rust/Cargo.toml', Content, []),
+    re_matchsub('terminusdb-store", tag="v(?<version>[0-9.]+)', Content, Sub, []),
+    atom_string(Version, Sub.version).
 
 		 /*******************************
 		 *     Developer Utilities      *

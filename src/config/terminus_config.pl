@@ -143,7 +143,8 @@ max_transaction_retries(Value) :-
 % Resolution order, first hit wins:
 %   1. TERMINUSDB_SERVER_DB_PATH — names the db dir directly (legacy
 %      override; wins even when TERMINUSDB_STORE is also set).
-%   2. TERMINUSDB_STORE — the storage root (official); the db lives at
+%   2. TERMINUSDB_STORE (or its alias TERMINUSDB_STORAGE — setting both
+%      is an error) — the storage root (official); the db lives at
 %      <root>/db and vectorlink at <root>/vectorlink.
 %   3. ~/.terminusdb/db — the default storage root ~/.terminusdb.
 default_database_path(Path) :-
@@ -151,12 +152,32 @@ default_database_path(Path) :-
         Value \= ''
     ->  expand_file_name(Value, [Expanded]),
         absolute_file_name(Expanded, Path)
-    ;   getenv('TERMINUSDB_STORE', Store),
-        Store \= ''
+    ;   store_env(Store)
     ->  expand_file_name(Store, [Expanded]),
         absolute_file_name(Expanded, Store_Abs),
         atomic_list_concat([Store_Abs, 'db'], '/', Path)
     ;   expand_file_name('~/.terminusdb/db', [Path])).
+
+% TERMINUSDB_STORAGE is an alias for TERMINUSDB_STORE. They name the same
+% thing, so setting both is a configuration error — there is no correct
+% way to reconcile two different roots.
+store_env(Store) :-
+    (   getenv('TERMINUSDB_STORE', Official),
+        Official \= ''
+    ->  true
+    ;   Official = false),
+    (   getenv('TERMINUSDB_STORAGE', Alias),
+        Alias \= ''
+    ->  true
+    ;   Alias = false),
+    (   Official \= false,
+        Alias \= false
+    ->  throw(error(configuration_error('TERMINUSDB_STORE and TERMINUSDB_STORAGE are aliases for the same storage root; set only one of them'), _))
+    ;   Official \= false
+    ->  Store = Official
+    ;   Alias \= false
+    ->  Store = Alias
+    ;   fail).
 
 /**
  * db_path(-Path) is det.

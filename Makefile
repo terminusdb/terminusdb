@@ -1,6 +1,6 @@
 DIST ?= community
 # Default was 9.2.9
-SWIPL_VERSION ?= 11.0.2
+SWIPL_VERSION ?= 11.0.4
 
 # Embedded web UI versions (tdb-admin / tdb-data) are pinned in UI_VERSIONS,
 # the single source of truth also read by CI — see docs/release-steps.md.
@@ -225,10 +225,21 @@ dashboard:
 test:
 	@$(MAKE) -f distribution/Makefile.prolog $@
 
-# Run the unit tests in node.
+.PHONY: test-shard
+test-shard:
+	@$(MAKE) -f distribution/Makefile.prolog $@ SHARD=$(SHARD) SHARDS=$(SHARDS)
+
+.PHONY: check-shards
+check-shards:
+	@$(MAKE) -f distribution/Makefile.prolog $@ SHARDS=$(SHARDS)
+
+# Run the integration tests in node. The suite slicing lives in the npm
+# scripts (tests/package.json) — CI invokes them directly, so the Makefile
+# delegates rather than re-implementing the split.
 # Usage: make test-int                    # run all tests
 #        make test-int SUITE=data-version # run test/data-version.js
 #        make test-int SUITE="cli-*"      # run all cli tests
+#        make test-cli                    # run only the cli suite
 .PHONY: test-int
 test-int: server-clean
 ifdef SUITE
@@ -236,8 +247,12 @@ ifdef SUITE
 else ifdef MOCHA_IGNORE
 	sh -c "cd tests ; npx mocha $(shell echo '$(MOCHA_IGNORE)' | sed 's/,/ --ignore /g' | sed 's/^/--ignore /')"
 else
-	sh -c "cd tests ; npx mocha --exclude 'test/cli-*.js' && MOCHA_PARALLEL=true npx mocha 'test/cli-*.js'"
+	sh -c "cd tests ; npm run test-local"
 endif
+
+.PHONY: test-cli
+test-cli: server-clean
+	sh -c "cd tests ; npm run test-cli"
 
 # Formal ACID verification of the atomic commit path (tests/acid/README.md).
 # ALICE enumerates every legal crash state of the store from a syscall trace

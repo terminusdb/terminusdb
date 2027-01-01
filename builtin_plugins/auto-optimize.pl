@@ -36,13 +36,15 @@ optimizer_enabled :-
     ;   true
     ).
 
+% Optimization is a core feature and expected to be on: the active case
+% is a debug detail, only its absence is worth a warning.
 :- (   optimizer_enabled
    ->  gc_chance(GC), optimize_chance(OPT),
        GC_Pct is round(GC * 100),
        OPT_Pct is round(OPT * 100),
-       format(atom(Msg), "auto-optimize plugin loaded: probabilistic GC (~w%) and optimization (~w%) enabled", [GC_Pct, OPT_Pct]),
-       json_log_info(Msg)
-   ;   json_log_info("auto-optimize plugin loaded (inactive; TERMINUSDB_ENABLE_OPTIMIZER disables optimization)")
+       format(atom(Msg), "auto-optimize active: probabilistic GC (~w%) and optimization (~w%) enabled", [GC_Pct, OPT_Pct]),
+       json_log_debug(Msg)
+   ;   json_log_warning("auto-optimize inactive: probabilistic GC and optimization disabled by TERMINUSDB_ENABLE_OPTIMIZER")
    ).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
