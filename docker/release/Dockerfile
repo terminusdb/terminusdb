@@ -78,6 +78,7 @@ RUN make install-tus
 COPY distribution/Makefile.prolog Makefile
 COPY src src/
 COPY --from=rust-builder /app/rust/src/rust/librust.so src/rust/librust.so
+COPY builtin_plugins builtin_plugins/
 RUN rm -f /usr/bin/objcopy \
   && strip --strip-debug src/rust/librust.so \
   && TERMINUSDB_EMBED_FOREIGN=true DIST=community make \
