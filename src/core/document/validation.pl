@@ -5,8 +5,7 @@
 :- use_module(core(util), [exists/2]).
 :- use_module(core(transaction)).
 :- use_module(core(query)).
-:- use_module(core(document/migration), [operations_are_weakening/1]).
-:- use_module(core(document/migration_dict), [migration_list_to_ast_list/2]).
+:- use_module(core(document/migration), [schema_change_concerns/2]).
 :- use_module(config(terminus_config), [ignore_ref_and_repo_schema/0]).
 
 :- use_module(instance).
@@ -29,16 +28,23 @@ needs_schema_validation(Validation_Object) :-
     exists(validation_object_changed, Schema_Objects).
 
 /*
- * needs_schema_instance_validation(Validation_Object) is det.
+ * needs_schema_instance_validation(+Validation_Object, -Concerns) is semidet.
  *
- * Check to see if we need to do a blast-radius calculation
- * on the schema and renew instance checking on possibly impacted
- * triples.
- *
- * Currently just assumes we do if the schema changed.
- *
+ * True when a schema change concerns stored documents. Concerns says which
+ * ones, and what to look at. A migration has its own check.
  */
-needs_schema_instance_validation(Validation_Object) :-
+needs_schema_instance_validation(Validation_Object, Concerns) :-
+    schema_change_meets_instances(Validation_Object),
+    \+ get_dict(inside_migration, Validation_Object, true),
+    schema_change_concerns(Validation_Object, Concerns),
+    Concerns \= [].
+
+needs_migration_validation(Validation_Object, Concerns) :-
+    get_dict(inside_migration, Validation_Object, true),
+    schema_change_meets_instances(Validation_Object),
+    schema_change_concerns(Validation_Object, Concerns).
+
+schema_change_meets_instances(Validation_Object) :-
     validation_object{
         schema_objects: Schema_Objects,
         instance_objects: Instance_Objects
@@ -46,7 +52,6 @@ needs_schema_instance_validation(Validation_Object) :-
     exists(validation_object_has_layer, Instance_Objects),
     exists(validation_object_changed, Schema_Objects),
     \+ is_schemaless(Validation_Object),
-    \+ migration_is_weakening(Validation_Object),
     \+ (   config:trust_migrations,
            get_dict(commit_info, Validation_Object, CI),
            ground(CI),
@@ -54,24 +59,6 @@ needs_schema_instance_validation(Validation_Object) :-
            % that we don't need to check
            get_dict(migration, CI, _Migration)
        ).
-
-/*
- * migration_is_weakening(+Validation_Object) is semidet.
- *
- * True when the validation object has an inferred migration whose
- * operations are all weakening. Weakening operations (such as
- * replace_class_metadata and replace_class_documentation) have no
- * impact on existing instances, so instance validation can be
- * safely skipped.
- */
-migration_is_weakening(Validation_Object) :-
-    get_dict(commit_info, Validation_Object, CI),
-    ground(CI),
-    get_dict(migration, CI, Migration_Atom),
-    atom_json_dict(Migration_Atom, Operations, [default_tag(json)]),
-    is_list(Operations),
-    migration_list_to_ast_list(Operations, Ast_Operations),
-    operations_are_weakening(Ast_Operations).
 
 /*
  * needs_local_instance_validation(Validation_Object) is det.
@@ -132,9 +119,13 @@ refute(Validation_Object, Witness) :-
     % Do not proceed if we have a broken schema
     !.
 refute(Validation_Object, Witness) :-
-    needs_schema_instance_validation(Validation_Object),
+    needs_migration_validation(Validation_Object, Concerns),
     !,
-    refute_instance_schema(Validation_Object, Witness).
+    refute_migration(Validation_Object, Concerns, Witness).
+refute(Validation_Object, Witness) :-
+    needs_schema_instance_validation(Validation_Object, Concerns),
+    !,
+    refute_instance_schema(Validation_Object, Concerns, Witness).
 refute(Validation_Object, Witness) :-
     only_needs_referential_integrity_validation(Validation_Object),
     !,
@@ -228,7 +219,7 @@ test(metadata_only_change_skips_instance_validation,
     member(Validation_Object, Validation_Objects),
     needs_schema_validation(Validation_Object),
     !,
-    \+ needs_schema_instance_validation(Validation_Object).
+    \+ needs_schema_instance_validation(Validation_Object, _).
 
 test(structural_change_requires_instance_validation,
      [setup((setup_temp_store(State),
@@ -266,7 +257,7 @@ test(structural_change_requires_instance_validation,
     member(Validation_Object, Validation_Objects),
     needs_schema_validation(Validation_Object),
     !,
-    needs_schema_instance_validation(Validation_Object).
+    needs_schema_instance_validation(Validation_Object, _).
 
 test(context_metadata_only_change_skips_instance_validation,
      [setup((setup_temp_store(State),
@@ -297,9 +288,9 @@ test(context_metadata_only_change_skips_instance_validation,
     member(Validation_Object, Validation_Objects),
     needs_schema_validation(Validation_Object),
     !,
-    \+ needs_schema_instance_validation(Validation_Object).
+    \+ needs_schema_instance_validation(Validation_Object, _).
 
-test(context_base_change_requires_instance_validation,
+test(context_base_change_skips_instance_validation,
      [setup((setup_temp_store(State),
              create_db_with_empty_schema("admin", "test"))),
       cleanup(teardown_temp_store(State))
@@ -327,6 +318,6 @@ test(context_base_change_requires_instance_validation,
     member(Validation_Object, Validation_Objects),
     needs_schema_validation(Validation_Object),
     !,
-    needs_schema_instance_validation(Validation_Object).
+    \+ needs_schema_instance_validation(Validation_Object, _).
 
 :- end_tests(metadata_only_schema_change).

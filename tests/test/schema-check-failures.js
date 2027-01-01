@@ -61,9 +61,6 @@ describe('schema-check-failures', function () {
         '@type': 'Class',
         field: {
           '@class': util.randomString(),
-          // The '@cardinality' field is here to avoid triggering a different
-          // error when the '@type' is 'Cardinality'.
-          '@cardinality': 2,
         },
       }
     })
@@ -71,6 +68,13 @@ describe('schema-check-failures', function () {
     for (const type of types) {
       it(type, async function () {
         schema.field['@type'] = type
+        // '@cardinality' belongs to Set and to the deprecated Cardinality
+        // family, which requires a bound; every other family rejects the key.
+        if (type === 'Set' || type === 'Cardinality') {
+          schema.field['@cardinality'] = 2
+        } else {
+          delete schema.field['@cardinality']
+        }
         const witness = {
           '@type': 'not_a_class_or_base_type',
           class: `terminusdb:///schema#${schema.field['@class']}`,

@@ -688,29 +688,6 @@ api_error_jsonld_(prefix, error(schema_not_initialized, _), JSON) :-
              'api:error' : _{'@type' : 'api:SchemaNotInitialized'},
              'api:message' : "Schema not initialized. Cannot manage prefixes without an initialized schema."}.
 
-% @-prefixed properties not supported in normal types
-api_error_jsonld_(insert_documents, error(at_prefixed_properties_not_supported(Property, Document), _), JSON) :-
-    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
-                             'api:property' : Property,
-                             'api:document' : Document},
-             'api:message' : Msg}.
-api_error_jsonld_(insert_documents, error(at_prefixed_properties_not_supported(Property), _), JSON) :-
-    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
-                             'api:property' : Property},
-             'api:message' : Msg}.
-api_error_jsonld_(insert_documents, error(invalid_jsondocument_at_id_must_be_iri(Value), _), JSON) :-
-    format(string(Msg), "sys:JSONDocument @id field must be a string IRI (xsd:anyURI). Got: ~w", [Value]),
-    JSON = _{'@type' : 'api:InsertDocumentErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{'@type' : 'api:InvalidJSONDocumentAtId',
-                             'api:value' : Value},
-             'api:message' : Msg}.
 %% DB Exists
 api_error_jsonld_(check_db, error(bad_parameter_value(Param, Expected_Value, Value), _), JSON) :-
     format(string(Msg), "Expected parameter '~s' to have '~q' but found: ~q", [Param, Expected_Value, Value]),
@@ -1186,7 +1163,13 @@ api_error_jsonld_(rebase,error(rebase_commit_application_failed(fixup_on_valid_c
              'api:message' : Msg
             }.
 api_error_jsonld_(rebase,error(rebase_commit_application_failed(schema_validation_error(Their_Commit_Id, Fixup_Witnesses),_Commits),_), JSON) :-
-    format(string(Msg), "Rebase failed on commit ~q due to schema validation errors", [Their_Commit_Id]),
+    (   Fixup_Witnesses = [Witness|_],
+        get_dict('@type', Witness, schema_changed_by_both_branches)
+    ->  format(string(Msg), "Rebase failed on commit ~q: both branches changed ~w of ~w in the schema. Make a branch from the one to rebase onto, and make the changes of this branch there.", [Their_Commit_Id, Witness.property, Witness.class])
+    ;   Fixup_Witnesses = [Witness|_],
+        get_dict('@type', Witness, schema_deleted_by_one_branch)
+    ->  format(string(Msg), "Rebase failed on commit ~q: one branch deleted or moved ~w in the schema, and the other changed ~w of it. Make a branch from the one to rebase onto, and make the changes of this branch there.", [Their_Commit_Id, Witness.class, Witness.property])
+    ;   format(string(Msg), "Rebase failed on commit ~q due to schema validation errors", [Their_Commit_Id])),
     JSON = _{'@type' : 'api:RebaseErrorResponse',
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:RebaseSchemaValidationError',
@@ -2088,6 +2071,30 @@ api_error_jsonld_(migration, error(unused_property_default(Class, Property), _),
                               'api:property' : Property
                             }
             }.
+api_error_jsonld_(migration, error(schema_check_failure([Witness]), _), JSON) :-
+    get_dict('@type', Witness, documents_need_updating),
+    !,
+    _{ count: Count, misfits: Misfits } :< Witness,
+    maplist(misfit_message, Misfits, Sentences),
+    (   member(Misfit, Misfits),
+        memberchk(Misfit.reason, [no_value, too_few_values])
+    ->  Advice = "Give a default that fits the type, or update the documents first."
+    ;   Advice = "Update the documents first."
+    ),
+    documents_phrase(Count, Documents, Need),
+    format(string(Start), "~s ~s updating before this migration can run, and nothing was changed.", [Documents, Need]),
+    append([[Start], Sentences, [Advice]], Parts),
+    atomic_list_concat(Parts, ' ', Msg_Atom),
+    atom_string(Msg_Atom, Msg),
+    maplist(misfit_jsonld, Misfits, Invalid),
+    JSON = _{'@type' : 'api:MigrationErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : 'api:MigrationLeavesInvalidDocuments',
+                              'api:document_count' : Count,
+                              'api:invalid_documents' : Invalid
+                            }
+            }.
 api_error_jsonld_(migration, error(schema_check_failure(Witnesses), _), JSON) :-
     format(string(Msg), "There was an error when schema checking", []),
     JSON = _{'@type' : 'api:MigrationErrorResponse',
@@ -2185,6 +2192,10 @@ api_error_jsonld_(migration, error(missing_field(Field, Document), _), JSON) :-
                               'api:document' : Document
                             }
             }.
+api_error_jsonld_(migration, error(Reason, Context), JSON) :-
+    functor(Reason, Name, _),
+    memberchk(Name, [unknown_key_in_type, at_prefixed_properties_not_supported]),
+    api_document_error_jsonld(migration, error(Reason, Context), JSON).
 api_error_jsonld_(index, error(handlebars_template_error(Msg, Line, Character)), JSON) :-
     JSON = _{'@type' : 'api:IndexErrorResponse',
              'api:status' : "api:failure",
@@ -2221,6 +2232,49 @@ api_error_jsonld_(concat, error(not_a_base_layer(Layer, Descriptor), _), JSON) :
                               'api:layer' : Layer
                             }
             }.
+
+documents_phrase(1, "1 document", "needs") :-
+    !.
+documents_phrase(Count, Phrase, "need") :-
+    format(string(Phrase), "~D documents", [Count]).
+
+misfit_message(Misfit, Message) :-
+    documents_phrase(Misfit.count, Documents, _),
+    misfit_part(Misfit, Part),
+    misfit_reason_phrase(Misfit.reason, Part, Reason),
+    format(string(Message), "~s of class ~w: ~s.", [Documents, Misfit.class, Reason]).
+
+misfit_part(Misfit, Part) :-
+    (   get_dict(property, Misfit, Property)
+    ->  format(string(Part), "the property ~w", [Property])
+    ;   get_dict(choices, Misfit, Choices)
+    ->  atomic_list_concat(Choices, ', ', Names),
+        format(string(Part), "the choice between ~w", [Names])
+    ;   Part = "the class"
+    ).
+
+misfit_reason_phrase(Reason, Part, Phrase) :-
+    misfit_reason_format(Reason, Format),
+    format(string(Phrase), Format, [Part]).
+
+misfit_reason_format(no_value, "no value for ~s").
+misfit_reason_format(too_few_values, "too few values for ~s").
+misfit_reason_format(too_many_values, "too many values for ~s").
+misfit_reason_format(wrong_type, "a value of another type for ~s").
+misfit_reason_format(missing_document, "a link to a document that is gone in ~s").
+misfit_reason_format(no_choice, "none made of ~s").
+misfit_reason_format(too_many_choices, "more than one made of ~s").
+misfit_reason_format(not_in_schema, "the schema no longer has ~s").
+misfit_reason_format(abstract_class, "~s is abstract").
+
+misfit_jsonld(Misfit, JSON) :-
+    dict_pairs(Misfit, _, Pairs),
+    maplist([Key-Value, Api_Key-Value]>>(
+                (   Key = count
+                ->  Api_Key = 'api:document_count'
+                ;   atom_concat('api:', Key, Api_Key))),
+            Pairs, Api_Pairs),
+    dict_pairs(JSON, _, Api_Pairs).
 
 error_type(API, Type) :-
     do_or_die(
@@ -2341,6 +2395,7 @@ document_error_type(diff, 'api:DiffErrorResponse').
 document_error_type(apply, 'api:ApplyErrorResponse').
 document_error_type(woql, 'api:WoqlErrorResponse').
 document_error_type(patch, 'api:PatchErrorResponse').
+document_error_type(migration, 'api:MigrationErrorResponse').
 
 :- multifile api_document_error_jsonld/3.
 
@@ -2423,6 +2478,48 @@ api_document_error_jsonld(Type, error(elaboration_stale(Reason), _), JSON) :-
                               'api:reason' : Reason},
              'api:message' : Msg
             }.
+% @-prefixed properties not supported in normal types
+api_document_error_jsonld(Type, error(at_prefixed_properties_not_supported(Property, Document), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
+                             'api:property' : Property,
+                             'api:document' : Document},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(at_prefixed_properties_not_supported(Property), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "@-prefixed properties like '~w' are not supported in schema definitions. Only sys:JSON and sys:JSONDocument types support @-prefixed keys.", [Property]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:AtPrefixedPropertiesNotSupported',
+                             'api:property' : Property},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(invalid_jsondocument_at_id_must_be_iri(Value), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    format(string(Msg), "sys:JSONDocument @id field must be a string IRI (xsd:anyURI). Got: ~w", [Value]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:InvalidJSONDocumentAtId',
+                             'api:value' : Value},
+             'api:message' : Msg}.
+api_document_error_jsonld(Type, error(unknown_key_in_type(Key, Family, Keys, Document), _), JSON) :-
+    document_error_type(Type, JSON_Type),
+    append(First, [Last], Keys),
+    atomic_list_concat(First, ', ', First_Text),
+    (   First = []
+    ->  Keys_Text = Last
+    ;   format(string(Keys_Text), "~w or ~w", [First_Text, Last])),
+    format(string(Msg), "The type ~w has no key '~w'. Use ~w.", [Family, Key, Keys_Text]),
+    JSON = _{'@type' : JSON_Type,
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:UnknownKeyInType',
+                             'api:key' : Key,
+                             'api:type' : Family,
+                             'api:known_keys' : Keys,
+                             'api:document' : Document},
+             'api:message' : Msg}.
 api_document_error_jsonld(Type, error(document_access_impossible(Descriptor, Graph_Type, Read_Write), _), JSON) :-
     document_error_type(Type, JSON_Type),
     resolve_absolute_string_descriptor(Descriptor_String, Descriptor),

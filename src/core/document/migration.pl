@@ -6,7 +6,8 @@
               stage_schema_migration/4,
               infer_weakening_migration/3,
               infer_arbitrary_migration/3,
-              operations_are_weakening/1,
+              schema_change_concerns/2,
+              migration_validation_objects/3,
               type_weaken/3
           ]).
 
@@ -21,6 +22,7 @@
 :- use_module(library(when)).
 :- use_module(library(option)).
 :- use_module(library(lists)).
+:- use_module(library(pairs), [pairs_keys/2]).
 
 % performance
 :- use_module(library(apply)).
@@ -1212,6 +1214,304 @@ schema_strengthening(Schema,Weakened,Operations) :-
     append(Operations_List, Operations2),
     append([Operations0,Operations1,Operations2],Operations).
 
+/*
+ * schema_concerns(+Before, +After, -Concerns) is det.
+ *
+ * The one place that says which stored documents can stop fitting when the
+ * class dictionary Before becomes After. A class counts with everything that
+ * it inherits. Concerns = [Class-Concern|_], for classes of Before only,
+ * because no document can have a class which did not exist. A Concern is
+ *
+ *   gone                        the class cannot have documents any more
+ *   parts(Choices, Properties)  the groups of @oneOf, by their keys, and the
+ *                               properties whose change a document can miss
+ *
+ * A change that every document survives, such as a wider type, is no concern.
+ */
+schema_concerns(Before, After, Concerns) :-
+    ancestors_by_class(Before, Old_Supermap),
+    ancestors_by_class(After, New_Supermap),
+    findall(Class, range_narrowed(Class, Before-Old_Supermap, After-New_Supermap), Narrowed_List),
+    sort(Narrowed_List, Narrowed),
+    default_prefixes(Defaults),
+    findall(Class_Ex-Concern,
+            (   get_dict(Class, Before, Definition),
+                class_can_have_documents(Definition),
+                class_concern(Class, Before-Old_Supermap, After-New_Supermap, Narrowed, Class_Concern),
+                expand_concern(Class_Concern, Defaults, Concern),
+                expand_dictionary_name(Class, Defaults, Class_Ex)),
+            Unsorted),
+    % A dict has no order that stays the same from one start to the next.
+    sort(Unsorted, Concerns).
+
+/*
+ * migration_concerns(+Before, +After, +Operations, -Concerns) is det.
+ *
+ * As schema_concerns/3, for documents which the migration has converted. A
+ * class that is new, or that another class was moved to, can have documents
+ * here, and all of it is a concern.
+ */
+migration_concerns(Before, After, Operations, Concerns) :-
+    migration_list_to_ast_list(Operations, Terms),
+    findall(Key,
+            (   member(move_class(_, Name), Terms),
+                schema_name_key(Name, After, Key)),
+            Moved),
+    foldl([Key, Schema, Without]>>(
+              del_dict(Key, Schema, _, Without)
+          ->  true
+          ;   Without = Schema),
+          Moved, Before, Compared),
+    schema_concerns(Compared, After, Changed),
+    ancestors_by_class(After, Supermap),
+    default_prefixes(Defaults),
+    findall(Class_Ex-Concern,
+            (   get_dict(Class, After, Definition),
+                class_can_have_documents(Definition),
+                \+ get_dict(Class, Compared, _),
+                class_parts(Class, After, Supermap, Parts, Groups),
+                pairs_keys(Parts, Properties),
+                sort(Properties, Property_Set),
+                expand_concern(parts(Groups, Property_Set), Defaults, Concern),
+                expand_dictionary_name(Class, Defaults, Class_Ex)),
+            New),
+    append(Changed, New, Concerns).
+
+migration_validation_objects(Concerns, Validations, New_Validations) :-
+    maplist({Concerns}/[Validation, New_Validation]>>put_dict(
+                _{ inside_migration: true, schema_concerns: Concerns },
+                Validation, New_Validation),
+            Validations, New_Validations).
+
+expand_concern(gone, _Defaults, gone).
+expand_concern(parts(Choices, Properties), Defaults, parts(Choices_Ex, Properties_Ex)) :-
+    maplist(expand_names(Defaults), Choices, Choices_Ex),
+    expand_names(Defaults, Properties, Properties_Ex).
+
+expand_names(Defaults, Names, Names_Ex) :-
+    maplist({Defaults}/[Name, Name_Ex]>>expand_dictionary_name(Name, Defaults, Name_Ex),
+            Names, Names_Ex).
+
+% A name in the class dictionary is shortened with the default prefixes only. A
+% prefix that is not one of them belongs to an IRI that is complete, such as
+% mycorp:schema:name.
+expand_dictionary_name(Name, Defaults, Name_Ex) :-
+    catch(prefix_expand_schema(Name, Defaults, Name_Ex),
+          error(key_has_unknown_prefix(_), _),
+          Name_Ex = Name).
+
+/*
+ * schema_change_concerns(+Validation_Object, -Concerns) is det.
+ *
+ * Every write of a schema opens its layer on the schema which it replaces, so
+ * the parent of the layer is the schema before the change. The first schema
+ * has no parent.
+ */
+schema_change_concerns(Validation_Object, Concerns) :-
+    get_dict(schema_concerns, Validation_Object, Concerns),
+    !.
+schema_change_concerns(Validation_Object, Concerns) :-
+    validation_objects_to_transaction_objects([Validation_Object], [After_Transaction]),
+    maplist(schema_before_change, After_Transaction.schema_objects, Before_Schemas),
+    create_class_dictionary(After_Transaction.put(schema_objects, Before_Schemas), Before),
+    create_class_dictionary(After_Transaction, After),
+    schema_concerns(Before, After, Concerns).
+
+schema_before_change(After, Before) :-
+    (   get_dict(read, After, Layer),
+        ground(Layer),
+        parent(Layer, Parent)
+    ->  Before = After.put(read, Parent)
+    ;   Before = After.put(read, _)
+    ).
+
+class_kind(Definition, Kind) :-
+    get_dict('@type', Definition, Type),
+    atom_string(Type_Atom, Type),
+    memberchk(Type_Atom-Kind, ['Class'-class, 'TaggedUnion'-class, 'Enum'-enum, 'Foreign'-foreign]).
+
+class_can_have_documents(Definition) :-
+    class_kind(Definition, class),
+    \+ get_dict('@abstract', Definition, _).
+
+class_concern(Class, _, After-_, _, gone) :-
+    \+ (   get_dict(Class, After, Definition),
+           class_can_have_documents(Definition)),
+    !.
+class_concern(Class, Before-Old_Supermap, After-New_Supermap, Narrowed, parts(Choices, Properties)) :-
+    class_parts(Class, Before, Old_Supermap, Old_Parts, Old_Groups),
+    class_parts(Class, After, New_Supermap, New_Parts, New_Groups),
+    findall(Property,
+            (   member(Property-_, Old_Parts),
+                \+ memberchk(Property-_, New_Parts)
+            ;   member(Property-Part, New_Parts),
+                findall(Old_Part, member(Property-Old_Part, Old_Parts), Same_Name),
+                part_concerns(Same_Name, Part, Narrowed, New_Supermap)
+            ),
+            Property_List),
+    sort(Property_List, Properties),
+    exclude(choices_still_made(Old_Groups, Old_Parts), New_Groups, Choices),
+    \+ ( Choices = [], Properties = [] ).
+
+% The absence of a new choice is for its group to judge.
+part_concerns([], property(Type), _Narrowed, _Supermap) :-
+    \+ type_allows_absence(Type).
+part_concerns([Old_Part|Old_Parts], Part, Narrowed, Supermap) :-
+    \+ (   member(Same_Name, [Old_Part|Old_Parts]),
+           part_still_fits(Same_Name, Part, Narrowed, Supermap)).
+
+part_still_fits(property(Old), property(New), Narrowed, Supermap) :-
+    type_still_fits(Old, New, Narrowed, Supermap).
+part_still_fits(choice(Old), choice(New), Narrowed, Supermap) :-
+    type_still_fits(Old, New, Narrowed, Supermap).
+
+% A document makes exactly one choice in every group. It still does when the
+% group has gained choices which the class did not know before.
+choices_still_made(Old_Groups, Old_Parts, Keys) :-
+    member(Old_Keys, Old_Groups),
+    ord_subset(Old_Keys, Keys),
+    ord_subtract(Keys, Old_Keys, Added),
+    \+ (   member(Key, Added),
+           memberchk(Key-_, Old_Parts)),
+    !.
+
+class_parts(Class, Schema, Supermap, Parts, Groups) :-
+    get_dict(Class, Supermap, Supers),
+    findall(Definition,
+            (   member(Declaring, [Class|Supers]),
+                get_dict(Declaring, Schema, Definition)),
+            Definitions),
+    findall(Property-property(Type),
+            (   member(Definition, Definitions),
+                \+ is_tagged_union_definition(Definition),
+                declared_property(Definition, Property, Type)),
+            Properties),
+    findall(Group,
+            (   member(Definition, Definitions),
+                declared_group(Definition, Group)),
+            Group_Dicts),
+    findall(Key-choice(Type),
+            (   member(Group, Group_Dicts),
+                declared_property(Group, Key, Type)),
+            Choices),
+    append(Properties, Choices, Parts),
+    findall(Keys,
+            (   member(Group, Group_Dicts),
+                findall(Key, declared_property(Group, Key, _), Key_List),
+                sort(Key_List, Keys)),
+            Groups).
+
+declared_property(Definition, Property, Type) :-
+    get_dict(Property, Definition, Type),
+    \+ has_at(Property).
+
+is_tagged_union_definition(Definition) :-
+    get_dict('@type', Definition, Type),
+    atom_string('TaggedUnion', Type).
+
+% The class dictionary holds a single group as a dict, not as a list.
+declared_group(Definition, Definition) :-
+    is_tagged_union_definition(Definition).
+declared_group(Definition, Group) :-
+    get_dict('@oneOf', Definition, Groups),
+    (   is_dict(Groups)
+    ->  Group = Groups
+    ;   member(Group, Groups)
+    ).
+
+type_still_fits(Old, New, Narrowed, Supermap) :-
+    type_class(Old, Old_Class),
+    \+ memberchk(Old_Class, Narrowed),
+    (   Old =@= New
+    ->  true
+    ;   type_weaken(Old, New, Supermap),
+        type_bounds(Old, Old_Min, Old_Max),
+        type_bounds(New, New_Min, New_Max),
+        New_Min =< Old_Min,
+        New_Max >= Old_Max
+    ).
+
+type_class(Type, Class) :-
+    (   is_dict(Type)
+    ->  get_dict('@class', Type, Class_Text)
+    ;   Class_Text = Type
+    ),
+    atom_string(Class, Class_Text).
+
+type_allows_absence(Type) :-
+    type_bounds(Type, Min, _),
+    Min =:= 0.
+
+% How many triples a document can have for a property of the type.
+type_bounds(Type, Min, Max) :-
+    is_dict(Type),
+    !,
+    get_dict('@type', Type, Family_Text),
+    atom_string(Family, Family_Text),
+    type_family_bounds(Family, Type, Min, Max).
+type_bounds(_Type, 1, 1).
+
+type_family_bounds('Optional', _Type, 0, 1) :- !.
+type_family_bounds('List', Type, Min, 1) :-
+    !,
+    (   get_dict('@mandatory', Type, _)
+    ->  Min = 1
+    ;   Min = 0
+    ).
+type_family_bounds(Family, Type, Min, Max) :-
+    memberchk(Family, ['Set', 'Cardinality']),
+    !,
+    card_bounds(Type, Min, Max).
+type_family_bounds('Array', _Type, 0, inf) :- !.
+type_family_bounds(_Family, _Type, 1, 1).
+
+% A value of the class or enum before the change can be none after it.
+range_narrowed(Class, Before-Old_Supermap, After-New_Supermap) :-
+    (   get_dict(Heir, Old_Supermap, Old_Supers),
+        get_dict(Heir, New_Supermap, New_Supers),
+        member(Class, Old_Supers),
+        \+ memberchk(Class, New_Supers)
+    ;   get_dict(Class, Before, Old_Definition),
+        class_kind(Old_Definition, Old_Kind),
+        \+ (   get_dict(Class, After, New_Definition),
+               class_kind(New_Definition, New_Kind),
+               kind_still_fits(Old_Kind, New_Kind, Old_Definition, New_Definition))
+    ).
+
+% The target of a link to a foreign class is not checked.
+kind_still_fits(_, foreign, _, _) :-
+    !.
+kind_still_fits(class, class, _, _).
+kind_still_fits(enum, enum, Old_Definition, New_Definition) :-
+    get_dict('@value', Old_Definition, Old_Values),
+    get_dict('@value', New_Definition, New_Values),
+    subset(Old_Values, New_Values).
+
+% A schema is compared before it is known to be sound, so a missing parent or a
+% cycle must not matter here.
+ancestors_by_class(Schema, Supermap) :-
+    dict_keys(Schema, Classes),
+    maplist({Schema}/[Class, Class-Supers]>>(
+                known_parents(Class, Schema, Parents),
+                class_ancestors(Parents, Schema, [], Supers)),
+            Classes, Pairs),
+    dict_create(Supermap, supermap, Pairs).
+
+class_ancestors([], _Schema, Ancestors, Ancestors).
+class_ancestors([Class|Classes], Schema, Seen, Ancestors) :-
+    (   memberchk(Class, Seen)
+    ->  class_ancestors(Classes, Schema, Seen, Ancestors)
+    ;   known_parents(Class, Schema, Parents),
+        append(Parents, Classes, Rest),
+        class_ancestors(Rest, Schema, [Class|Seen], Ancestors)
+    ).
+
+known_parents(Class, Schema, Parents) :-
+    (   immediate_class_supers(Class, Schema, Parents)
+    ->  true
+    ;   Parents = []
+    ).
+
 schema_inference_rule(weakening, Before, After, Operations) :-
     catch(
         schema_weakening(Before, After, Operations),
@@ -1319,8 +1619,10 @@ infer_migration(Rule, [Validation], [New_Validation], Meta_Data) :-
     ->  true
     ;   Commit_Info = commit_info{}),
     put_dict(_{ migration: Migration }, Commit_Info, Commit_Info0),
-    put_dict(_{commit_info: Commit_Info0}, Validation0, New_Validation),
-    copy_validation_change_status(Validation, New_Validation).
+    schema_concerns(Before, After, Concerns),
+    put_dict(_{commit_info: Commit_Info0, schema_concerns: Concerns}, Validation0, New_Validation),
+    copy_validation_change_status(Validation, New_Validation),
+    keep_instance_changes(Validation, New_Validation).
 
 copy_validation_change_status(Old_Validation,New_Validation) :-
     Old_Schemas = (Old_Validation.schema_objects),
@@ -1334,6 +1636,23 @@ copy_validation_change_status(Old_Validation,New_Validation) :-
         ),
         Old_Schemas_Sorted,
         New_Schemas_Sorted
+    ).
+
+% The inferred migration starts from the layers which the transaction has
+% already written, where the documents of that transaction no longer show as a
+% change. They still have to be checked and committed as one.
+keep_instance_changes(Old_Validation, New_Validation) :-
+    [Old_Instance] = Old_Validation.instance_objects,
+    [New_Instance] = New_Validation.instance_objects,
+    keep_graph_change(Old_Instance, New_Instance).
+
+keep_graph_change(Old_Graph, New_Graph) :-
+    (   get_dict(changed, Old_Graph, true),
+        get_dict(changed, New_Graph, false)
+    ->  get_dict(layer_changes, Old_Graph, Layer_Changes),
+        nb_set_dict(changed, New_Graph, true),
+        nb_set_dict(layer_changes, New_Graph, Layer_Changes)
+    ;   true
     ).
 
 infer_weakening_migration(Validations,New_Validations, Meta_Data) :-
@@ -1893,37 +2212,98 @@ create_class_property_default_operation(Class, Property, Type, Default, After, C
                 (   isa(X, Class),
                     insert(X, Property, Default_Id))),
             Count)
-    ;   is_dict(Type),
-        get_dict('@type', Type, Family),
-        memberchk(Family, ["Set", "Optional", "Cardinality"])
-    ->  get_dict('@class', Type, Value_Type),
-        default_prefixes(Prefixes),
-        prefix_expand_schema(Value_Type, Prefixes, Value_Type_Atom),
-        (   Family = "Optional"
-        ->  Default_List = [Default]
-        ;   Default_List = Default),
+    ;   extract_simple_type(Type, Simple_Type)
+    ->  (   is_list(Default),
+            is_dict(Type),
+            \+ type_bounds(Type, _, 1)
+        ->  Defaults = Default
+        ;   Defaults = [Default]
+        ),
+        database_and_default_prefixes(After, Prefixes),
+        prefix_expand_schema(Simple_Type, Prefixes, Value_Type),
         count_solutions(
             (   ask(After,
                     isa(X, Class)),
                 forall(
-                    member(V, Default_List),
-                    ask(After,
-                        insert(X, Property, V^^Value_Type_Atom))
-                )
+                    member(D, Defaults),
+                    (   given_default(After, Prefixes, Value_Type, D, Value),
+                        ask(After,
+                            insert(X, Property, Value))))
             ),
             Count
         )
-    ;   text(Type)
-    ->  default_prefixes(Prefixes),
-        prefix_expand_schema(Type, Prefixes, Value_Type_Atom),
-        count_solutions(
-            ask(After,
-                (   isa(X, Class),
-                    insert(X, Property, Default^^Value_Type_Atom))),
-            Count)
     ;   throw(
             error(
                 not_irrefutable_property_creation(Class,Property,Type)))
+    ).
+
+/*
+ * fitting_default(+After, +Type, +Default, -Values) is semidet.
+ *
+ * The values which a document needs for a property of the type. A default is
+ * one value or a list of values. Fails when the default does not satisfy the
+ * type.
+ */
+fitting_default(After, Type, Default, Values) :-
+    (   is_list(Default)
+    ->  Defaults = Default
+    ;   Defaults = [Default]
+    ),
+    length(Defaults, Count),
+    type_bounds(Type, Min, Max),
+    Min =< Count,
+    Count =< Max,
+    type_class(Type, Class),
+    database_and_default_prefixes(After, Prefixes),
+    prefix_expand_schema(Class, Prefixes, Class_Ex),
+    maplist(default_value(After, Prefixes, Class_Ex), Defaults, Values).
+
+given_default(After, Prefixes, Class, Default, Value) :-
+    do_or_die(default_value(After, Prefixes, Class, Default, Value),
+              error(domain_error(Class, Default), _)).
+
+default_value(After, Prefixes, Class, Default, Value) :-
+    (   is_base_type(Class)
+    ->  json_literal(Default, Literal),
+        catch(typecast(Literal, Class, [prefixes(Prefixes)], Value),
+              error(_, _),
+              fail)
+    ;   text(Default),
+        (   enum_from_string_literal(After, Class, Default, Value)
+        ->  true
+        ;   prefix_expand(Default, Prefixes, Value),
+            is_instance(After, Value, Class)
+        )
+    ).
+
+json_literal(Default, Default^^Type) :-
+    (   memberchk(Default, [true, false])
+    ->  global_prefix_expand(xsd:boolean, Type)
+    ;   text(Default)
+    ->  global_prefix_expand(xsd:string, Type)
+    ;   integer(Default)
+    ->  global_prefix_expand(xsd:integer, Type)
+    ;   number(Default)
+    ->  global_prefix_expand(xsd:decimal, Type)
+    ).
+
+/*
+ * A cast has nothing to convert in a document without a value. When the new
+ * type requires one, the default is that value.
+ */
+fill_required_default(Before, After, Class, Property, Type, Default_Or_Error, Count) :-
+    (   memberchk(Default_Or_Error, [default(Default), value(Default)]),
+        \+ type_allows_absence(Type),
+        fitting_default(After, Type, Default, Values)
+    ->  count_solutions(
+            (   distinct(X, ask(Before,
+                                (   isa(X, Class),
+                                    not(t(X, Property, _))))),
+                forall(member(Value, Values),
+                       ask(After, insert(X, Property, Value)))
+            ),
+            Count)
+    ;   Count = 0
     ).
 
 % array_id_key_context_triple expects elements in their elaborated
@@ -2191,8 +2571,9 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                     % default_prefixes cannot see it, the database can.
                     prefix_expand_schema(Simple_Type_Ex0, DB_Prefixes, Simple_Type_Ex)
                 ),
+                class_with_property_of(Before, DB_Prefixes, Class, Property, Holder),
                 ask(Before,
-                    (   t(X, rdf:type, '@schema':Class),
+                    (   t(X, rdf:type, Holder),
                         t(X, Property, Value),
                         delete(X, Property, Value)
                     )),
@@ -2212,7 +2593,7 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                                 enum_from_string_literal(After, Simple_Type_Ex, V, Cast)
                             ->  true
                             ;   member(Default_or_Error, [default(Default), value(Default)])
-                            ->  Cast = Default^^Simple_Type_Ex
+                            ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                             ;   Value = _^^Old_Type,
                                 throw(error(bad_cast_in_schema_migration(Class,Property,Old_Type,New_Type), _))
                             )
@@ -2226,19 +2607,21 @@ interpret_instance_operation_(cast_class_property(Class, Property, New_Type, Def
                                 cast_node_value(Before, After, Class_Ex, Property_Ex, Value_Ex, Simple_Type_Ex, Cast)
                             ->  true
                             ;   member(Default_or_Error, [default(Default), value(Default)])
-                            ->  Cast = Default^^Simple_Type_Ex
+                            ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                             ;   throw(error(bad_cast_in_schema_migration(Class,Property,node,New_Type), _))
                             )
                         ;   member(Default_or_Error, [default(Default), value(Default)])
-                        ->  Cast = Default^^Simple_Type_Ex
+                        ->  given_default(After, DB_Prefixes, Simple_Type_Ex, Default, Cast)
                         ;   throw(error(bad_cast_in_schema_migration(Class,Property,node,New_Type), _))
                         ),
                         ask(After,
                             (   insert(X, Property, Cast)))
                     ))
             ),
-            Count
-        )
+            Cast_Count
+        ),
+        fill_required_default(Before, After, Class, Property, New_Type, Default_or_Error, Filled_Count),
+        Count is Cast_Count + Filled_Count
     ;   % Todo: Array / List
         operation_string(cast_class_property(Class, Property, New_Type, Default_or_Error), Op_String),
         throw(error(not_implemented(Op_String), _))
@@ -2286,6 +2669,25 @@ interpret_instance_operation(Op, Before, After, Count) :-
 interpret_instance_operation(Op, _Before, _After, _Count) :-
     operation_string(Op, Op_String),
     throw(error(instance_operation_failed(Op_String), _)).
+
+/*
+ * class_with_property_of(+Before, +Prefixes, +Class, +Property, -Holder) is nondet.
+ *
+ * Holder is Class, or an heir which takes the type of the property from it.
+ * An heir which declares the property itself keeps its own type.
+ */
+class_with_property_of(Before, Prefixes, Class, Property, Holder) :-
+    prefix_expand_schema(Class, Prefixes, Class_Ex),
+    prefix_expand_schema(Property, Prefixes, Property_Ex),
+    database_schema(Before, Schema),
+    findall(Heir, class_subsumed(Before, Heir, Class_Ex), Heirs_Unsorted),
+    sort([Class_Ex|Heirs_Unsorted], Heirs),
+    include({Schema, Property_Ex}/[Heir]>>once(xrdf(Schema, Heir, Property_Ex, _)),
+            Heirs, Declaring_Heirs),
+    exclude(==(Class_Ex), Declaring_Heirs, Declaring),
+    member(Holder, Heirs),
+    \+ (   member(Other, Declaring),
+           class_subsumed(Before, Holder, Other)).
 
 /* Casting stored node references. The lexical value is an enum
  * member's canonical string form — it roundtrips into any enum whose
@@ -2533,12 +2935,17 @@ perform_instance_migration_on_transaction(Before_Transaction, Operations, After_
     ensure_transaction_has_builder(instance, Before_Transaction),
     ensure_transaction_has_builder(schema, Before_Transaction),
     refute_ungated_rebase(Operations, Options),
+    create_class_dictionary(Before_Transaction, Before),
     interpret_operations(Operations, Before_Transaction, After_Transaction, Options, Count),
     length(Operations, Op_Count),
-    % run logic here.
-    (   option(dry_run(true), Options)
-    ->  true
-    ;   run_transactions([After_Transaction], false, _, [inside_migration(true)])
+    (   option(forbid_instance_rewrites(true), Options)
+    ->  true % an apply checks what it commits
+    ;   create_class_dictionary(After_Transaction, After),
+        migration_concerns(Before, After, Operations, Concerns),
+        (   option(dry_run(true), Options)
+        ->  check_migration(After_Transaction, Concerns)
+        ;   run_transactions([After_Transaction], false, _, [inside_migration(Concerns)])
+        )
     ),
 
     (   option(verbose(true), Options)
@@ -2552,6 +2959,13 @@ perform_instance_migration_on_transaction(Before_Transaction, Operations, After_
     ).
 
 
+check_migration(Transaction, Concerns) :-
+    transaction_objects_to_validation_objects([Transaction], Validations0),
+    migration_validation_objects(Concerns, Validations0, Validations),
+    validate_validation_objects(Validations, false, Witnesses),
+    do_or_die(Witnesses = [],
+              error(schema_check_failure(Witnesses), _)).
+
 /* RebaseIRIPrefix rewrites every stored IRI under `from` — destructive
  * enough that even as an explicit operation it requires opt-in. */
 refute_ungated_rebase(Operations, Options) :-
@@ -2561,19 +2975,6 @@ refute_ungated_rebase(Operations, Options) :-
         \+ option(allow_destructive_migration(true), Options)
     ->  throw(error(destructive_migration_requires_opt_in("RebaseIRIPrefix"), _))
     ;   true).
-
-operation_is_weakening(create_class(_)).
-operation_is_weakening(create_class_property(_,_,_)).
-operation_is_weakening(upcast_class_property(_,_,_)).
-operation_is_weakening(replace_class_metadata(_,_)).
-operation_is_weakening(replace_class_documentation(_,_)).
-operation_is_weakening(replace_class_base(_,_)).
-operation_is_weakening(delete_class_base(_)).
-operation_is_weakening(replace_context_metadata(_)).
-operation_is_weakening(replace_context_documentation(_)).
-
-operations_are_weakening(L) :-
-    maplist(operation_is_weakening, L).
 
 :- begin_tests(migration).
 
@@ -2990,7 +3391,8 @@ test(cast_link_to_string_converts_values,
 
     Term_Ops = [
         cast_class_property("LKA", "ref", "xsd:string", error),
-        cast_class_property("LKA", "oref", "xsd:string", error)
+        cast_class_property("LKA", "oref", json{ '@type' : "Optional",
+                                                 '@class' : "xsd:string" }, error)
     ],
     migration_list_to_ast_list(Ops, Term_Ops),
 
@@ -4327,6 +4729,324 @@ test(cardinality_shorthand_is_not_optional, []) :-
                           '@class' : 'xsd:integer',
                           '@cardinality' : 1}).
 
+
+test(type_allows_absence, []) :-
+    Cardinality = json{'@type' : 'Cardinality', '@class' : 'xsd:integer'},
+    \+ type_allows_absence(Cardinality.put('@min_cardinality', 1)),
+    \+ type_allows_absence(Cardinality.put('@cardinality', 1)),
+    type_allows_absence(Cardinality.put('@max_cardinality', 3)),
+    \+ type_allows_absence(json{'@type' : 'Set', '@class' : 'xsd:integer', '@min_cardinality' : 1}),
+    type_allows_absence(json{'@type' : 'Optional', '@class' : 'xsd:integer'}),
+    type_allows_absence(json{'@type' : 'List', '@class' : 'xsd:integer'}),
+    \+ type_allows_absence(json{'@type' : 'List', '@class' : 'xsd:integer', '@mandatory' : []}),
+    \+ type_allows_absence('xsd:integer').
+
+concerned_schema(json{ '@context' : json{},
+                       'Colour' : json{ '@type':'Enum', '@id':'Colour', '@value':[red, green] },
+                       'Parent' : json{ '@type':'Class', '@id':'Parent', p:'xsd:string' },
+                       'Child' : json{ '@type':'Class', '@id':'Child', '@inherits':['Parent'], c:'Colour' },
+                       'Link' : json{ '@type':'Class', '@id':'Link',
+                                      to: json{ '@type':'Optional', '@class':'Parent' } },
+                       'Choice' : json{ '@type':'Class', '@id':'Choice',
+                                        '@oneOf': json{ i:'xsd:integer', j:'xsd:string' },
+                                        o: json{ '@type':'Optional', '@class':'xsd:string' } } }).
+
+concerns_of_change(Class, Definition, Concerns) :-
+    concerned_schema(Before),
+    schema_concerns(Before, Before.put(Class, Definition), Concerns).
+
+test(unchanged_schema_concerns_nothing, []) :-
+    concerned_schema(Schema),
+    schema_concerns(Schema, Schema, []).
+
+test(a_name_with_an_undeclared_prefix_is_complete,
+     [setup(global_prefix_expand(rdfs:label, Label)),
+      true(Concerns == ['mycorp:schema:B'-parts([], ['mycorp:schema:st', Label])])]) :-
+    Before = json{ '@context' : json{},
+                   'mycorp:schema:St' : json{ '@type':'Enum', '@id':'mycorp:schema:St', '@value':[a, b] },
+                   'mycorp:schema:B' : json{ '@type':'Class', '@id':'mycorp:schema:B',
+                                             'mycorp:schema:st':'mycorp:schema:St',
+                                             'rdfs:label':'mycorp:schema:St' } },
+    schema_concerns(Before,
+                    Before.put('mycorp:schema:St',
+                               json{ '@type':'Enum', '@id':'mycorp:schema:St', '@value':[a] }),
+                    Concerns).
+
+test(new_required_property_concerns_the_class_and_its_heirs, []) :-
+    concerns_of_change('Parent',
+                       json{ '@type':'Class', '@id':'Parent', p:'xsd:string', q:'xsd:string' },
+                       Concerns),
+    Concerns = ['Child'-parts([], [q]), 'Parent'-parts([], [q])].
+
+test(new_optional_property_concerns_nothing, []) :-
+    concerns_of_change('Parent',
+                       json{ '@type':'Class', '@id':'Parent', p:'xsd:string',
+                             q: json{ '@type':'Optional', '@class':'xsd:string' } },
+                       []).
+
+test(only_the_changed_property_is_a_concern, []) :-
+    concerns_of_change('Parent',
+                       json{ '@type':'Class', '@id':'Parent',
+                             '@documentation': json{ '@comment':"text" }, '@unfoldable':[],
+                             p:'xsd:integer' },
+                       ['Child'-parts([], [p]), 'Parent'-parts([], [p])]).
+
+test(lost_enum_value_concerns_the_properties_which_hold_the_enum, []) :-
+    concerns_of_change('Colour', json{ '@type':'Enum', '@id':'Colour', '@value':[red] },
+                       ['Child'-parts([], [c])]),
+    concerns_of_change('Colour', json{ '@type':'Enum', '@id':'Colour', '@value':[red, green, blue] },
+                       []).
+
+test(lost_parent_concerns_the_class_and_the_links_to_the_parent, []) :-
+    concerns_of_change('Child', json{ '@type':'Class', '@id':'Child', c:'Colour' },
+                       ['Child'-parts([], [p]), 'Link'-parts([], [to])]).
+
+test(property_moved_to_the_parent_concerns_only_the_parent, []) :-
+    concerned_schema(Before),
+    After = (Before.put(_{ 'Parent' : json{ '@type':'Class', '@id':'Parent', p:'xsd:string', c:'Colour' },
+                           'Child' : json{ '@type':'Class', '@id':'Child', '@inherits':['Parent'] } })),
+    schema_concerns(Before, After, ['Parent'-parts([], [c])]).
+
+test(removed_or_abstract_class_concerns_its_own_documents, []) :-
+    concerned_schema(Before),
+    del_dict('Link', Before, _, After),
+    schema_concerns(Before, After, ['Link'-gone]),
+    concerns_of_change('Parent', json{ '@type':'Class', '@id':'Parent', '@abstract':[], p:'xsd:string' },
+                       ['Parent'-gone]).
+
+test(choices_concern_a_document_when_it_may_miss_the_group, []) :-
+    Optional = json{ '@type':'Optional', '@class':'xsd:string' },
+    Class = json{ '@type':'Class', '@id':'Choice', o: Optional },
+    IJ = json{ i:'xsd:integer', j:'xsd:string' },
+    KL = json{ k:'xsd:integer', l:'xsd:string' },
+    concerns_of_change('Choice', Class.put('@oneOf', IJ.put(k, 'xsd:string')), []),
+    concerns_of_change('Choice', Class.put('@oneOf', [IJ, KL]),
+                       ['Choice'-parts([[k,l]], [])]),
+    concerns_of_change('Choice', Class.put('@oneOf', json{ j:'xsd:string' }),
+                       ['Choice'-parts([[j]], [i])]),
+    del_dict(o, Class, _, Without_O),
+    concerns_of_change('Choice', Without_O.put('@oneOf', IJ.put(o, 'xsd:string')),
+                       ['Choice'-parts([[i,j,o]], [o])]).
+
+test(schema_with_a_cycle_can_be_compared, []) :-
+    concerns_of_change('Parent',
+                       json{ '@type':'Class', '@id':'Parent', '@inherits':['Child', 'Nowhere'], p:'xsd:string' },
+                       ['Parent'-parts([], [c])]).
+
+create_class_property_without_value(Type, Default, Values) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(before2,Descriptor),
+    with_test_transaction(Descriptor, C, insert_document(C, _{ '@id' : 'A/1', a : "a" }, _)),
+    Op = _{'@type' : "CreateClassProperty", class : "A", property : "some", type : Type },
+    (   Default = some(Value)
+    ->  Ops = [Op.put(default, Value)]
+    ;   Ops = [Op]
+    ),
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []),
+    get_document(Descriptor, 'A/1', Document),
+    (   get_dict(some, Document, Values)
+    ->  true
+    ;   Values = none
+    ).
+
+:- meta_predicate documents_to_update_after(0, -).
+documents_to_update_after(Goal, Class-Property-Reason-Count) :-
+    catch((Goal, Witnesses = none),
+          error(schema_check_failure(Witnesses), _),
+          true),
+    Witnesses = [Witness],
+    _{ '@type' : documents_need_updating, count : Count, misfits : Misfits } :< Witness,
+    member(Misfit, Misfits),
+    _{ class : Class, property : Property, reason : Reason } :< Misfit.
+
+test(create_property_with_a_minimum_and_no_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      all(Found == ['A'-some-no_value-1])
+     ]) :-
+    documents_to_update_after(
+        create_class_property_without_value(
+            _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
+            none, _),
+        Found).
+
+test(create_property_with_a_minimum_and_one_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true(Values == ["d"])
+     ]) :-
+    create_class_property_without_value(
+        _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1},
+        some("d"), Values).
+
+test(create_property_with_a_default_that_cannot_reach_the_minimum,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      all(Found == ['A'-some-too_few_values-1])
+     ]) :-
+    documents_to_update_after(
+        create_class_property_without_value(
+            _{'@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 2},
+            some("d"), _),
+        Found).
+
+cast_schema('
+{ "@base": "terminusdb:///data/",
+  "@schema": "terminusdb:///schema#",
+  "@type": "@context"}
+
+{ "@type" : "Enum", "@id" : "Colour", "@value" : ["red", "green"] }
+
+{ "@type" : "Class", "@id" : "Other", "@key" : { "@type" : "Lexical", "@fields" : ["n"] }, "n" : "xsd:string" }
+
+{ "@type" : "Class",
+  "@id" : "Cast",
+  "n" : { "@type" : "Optional", "@class" : "xsd:integer" },
+  "c" : { "@type" : "Optional", "@class" : "Colour" },
+  "o" : { "@type" : "Optional", "@class" : "Other" } }
+
+{ "@type" : "Class", "@id" : "CastChild", "@inherits" : ["Cast"] }
+
+').
+
+cast_property(Property, Type, Default, Has, Lacks, Child_Lacks) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        (   insert_document(C1, _{ '@type' : 'Other', n : "x" }, _),
+            insert_document(C1, _{ '@id' : 'Cast/has', '@type' : 'Cast', n : 5, c : "red" }, _),
+            insert_document(C1, _{ '@id' : 'Cast/lacks', '@type' : 'Cast' }, _),
+            insert_document(C1, _{ '@id' : 'CastChild/lacks', '@type' : 'CastChild' }, _))),
+    with_test_transaction(Descriptor, C2, insert_document(C2, _{ '@type' : 'Other', n : "y" }, _)),
+    migration_list_to_ast_list(Ops, [cast_class_property("Cast", Property, Type, Default)]),
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "cast" }, Ops, _, []),
+    atom_string(Key, Property),
+    maplist({Descriptor, Key}/[Id, Value]>>(
+                get_document(Descriptor, Id, Document),
+                (   get_dict(Key, Document, Value)
+                ->  true
+                ;   Value = none)),
+            ['Cast/has', 'Cast/lacks', 'CastChild/lacks'],
+            [Has, Lacks, Child_Lacks]).
+
+test(cast_to_required_fills_the_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Property-Type-Default-Expected,
+                    ["n"-"xsd:integer"-9-[5, 9, 9],
+                     "n"-"xsd:string"-"d"-["5", "d", "d"],
+                     "n"-json{'@type':"Cardinality", '@class':"xsd:integer", '@min_cardinality':1}-9-[[5], [9], [9]],
+                     "n"-json{'@type':"Cardinality", '@class':"xsd:integer", '@min_cardinality':1}-[8,9]-[[5], [8,9], [8,9]],
+                     "c"-"Colour"-"green"-[red, green, green]])),
+      true(Values == Expected)
+     ]) :-
+    Values = [_, _, _],
+    apply(cast_property(Property, Type, value(Default)), Values).
+
+test(cast_to_optional_leaves_a_document_without_a_value_as_it_is,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true(Values == [5, none, none])
+     ]) :-
+    Values = [_, _, _],
+    apply(cast_property("n", json{'@type':"Optional", '@class':"xsd:integer"}, value(9)), Values).
+
+test(cast_to_required_needs_a_value_in_each_document,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Default, [error, value("not a number")])),
+      all(Found == ['Cast'-n-no_value-2, 'CastChild'-n-no_value-2])
+     ]) :-
+    documents_to_update_after(cast_property("n", "xsd:integer", Default, _, _, _), Found).
+
+test(create_required_property_with_a_default_of_any_type,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Type-Default-Expected,
+                    ["xsd:date"-"2020-01-01"-"2020-01-01",
+                     "xsd:decimal"-2-2,
+                     "xsd:boolean"-true-true,
+                     "Colour"-"green"-green,
+                     "Other"-"Other/x"-'Other/x',
+                     _{'@type' : "Optional", '@class' : "xsd:date"}-"2020-01-01"-"2020-01-01"])),
+      true(Value =@= Expected)
+     ]) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        (   insert_document(C1, _{ '@type' : 'Other', n : "x" }, _),
+            insert_document(C1, _{ '@id' : 'CastChild/1', '@type' : 'CastChild' }, _))),
+    Ops = [_{'@type' : "CreateClassProperty", class : "Cast", property : "some", type : Type, default : Default }],
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []),
+    get_document(Descriptor, 'CastChild/1', Document),
+    get_dict(some, Document, Value).
+
+test(create_required_property_with_a_default_of_another_type,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Type-Default, ["xsd:date"-"no date", "Colour"-"pink", "Other"-"Other/none"])),
+      error(domain_error(_, Default), _)
+     ]) :-
+    create_schema_and_cast_document(Descriptor),
+    Ops = [_{'@type' : "CreateClassProperty", class : "Cast", property : "some", type : Type, default : Default }],
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []).
+
+create_schema_and_cast_document(Descriptor) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        insert_document(C1, _{ '@id' : 'Cast/1', '@type' : 'Cast', n : 5 }, _)).
+
+test(change_parents_fills_a_default_with_a_minimum,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      forall(member(Default, ["d", ["d"]])),
+      true(Values == ["d"])
+     ]) :-
+    create_schema_and_cast_document(Descriptor),
+    with_test_transaction(
+        Descriptor, C2,
+        insert_schema_document(C2, _{ '@type' : "Class", '@id' : "Some",
+                                      some : _{ '@type' : "Cardinality", '@class' : "xsd:string", '@min_cardinality' : 1 } })),
+    migration_list_to_ast_list(Ops, [change_parents("Cast", ["Some"], [property_default("some", Default)])]),
+    perform_instance_migration(Descriptor, commit_info{ author: "me", message: "Fancy" }, Ops, _, []),
+    get_document(Descriptor, 'Cast/1', Document),
+    get_dict(some, Document, Values).
+
+test(cast_converts_the_values_of_heirs,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true([Child, Grandchild] = ["6"^^_, "7"^^_])
+     ]) :-
+    test_document_label_descriptor(database,Descriptor),
+    write_schema(cast_schema,Descriptor),
+    with_test_transaction(
+        Descriptor, C1,
+        insert_schema_document(C1, _{ '@type' : "Class", '@id' : "CastGrandchild", '@inherits' : ["CastChild"] })),
+    with_test_transaction(
+        Descriptor, C2,
+        (   insert_document(C2, _{ '@id' : 'CastChild/1', '@type' : 'CastChild', n : 6 }, _),
+            insert_document(C2, _{ '@id' : 'CastGrandchild/1', '@type' : 'CastGrandchild', n : 7 }, _))),
+    perform_instance_migration(
+        Descriptor, commit_info{ author: "me", message: "cast" },
+        [ _{ '@type' : "CastClassProperty", class : "Cast", property : "n",
+             type : _{ '@type' : "Optional", '@class' : "xsd:string" },
+             default : _{ '@type' : "Error" } } ],
+        Result, []),
+    Result.instance_operations == 2,
+    open_descriptor(Descriptor, After),
+    ask(After, (   t('CastChild/1', n, Child),
+                   t('CastGrandchild/1', n, Grandchild))).
+
+test(cast_link_to_required_fills_the_default,
+     [setup(setup_temp_store(State)),
+      cleanup(teardown_temp_store(State)),
+      true([Lacks, Child] == ['Other/x', 'Other/x'])
+     ]) :-
+    cast_property("o", "Other", value("Other/x"), _Has, Lacks, Child).
 
 test(garbage_op,
      [setup((setup_temp_store(State),

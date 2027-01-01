@@ -312,10 +312,8 @@ fn build_validation(alg: Algorithm, has_nbf: bool, opts: &JwtDecodeOptions) -> V
     // Enable nbf validation only if the token actually contains an nbf claim.
     // Many IdPs omit nbf; the library's validate_nbf=true rejects tokens without it.
     validation.validate_nbf = has_nbf;
-    // Claims that fail to deserialize (e.g. "nbf": "9999" or "iss": 123) are
-    // treated as absent and skip validation (CVE-2026-25537; iss/aud remain
-    // unfixed upstream). Requiring each claim we validate makes malformed or
-    // missing claims a hard error instead of a bypass.
+    // Requiring each claim we validate makes a malformed or missing claim a
+    // hard error instead of a bypass.
     if has_nbf {
         validation.required_spec_claims.insert("nbf".to_string());
     }
@@ -648,7 +646,7 @@ mod tests {
         let key = JwkKey {
             kid: "k1".to_string(),
             algorithm: Algorithm::RS256,
-            decoding_key: DecodingKey::from_secret(&[]),
+            decoding_key: DecodingKey::from_secret(b"test-secret").unwrap(),
         };
         cache.replace_keys(vec![key]);
         assert!(cache.get_key("k1").is_some());
@@ -661,7 +659,7 @@ mod tests {
         let key1 = JwkKey {
             kid: "k1".to_string(),
             algorithm: Algorithm::RS256,
-            decoding_key: DecodingKey::from_secret(&[]),
+            decoding_key: DecodingKey::from_secret(b"test-secret").unwrap(),
         };
         cache.replace_keys(vec![key1]);
         assert!(cache.get_key("k1").is_some());
@@ -669,7 +667,7 @@ mod tests {
         let key2 = JwkKey {
             kid: "k2".to_string(),
             algorithm: Algorithm::RS256,
-            decoding_key: DecodingKey::from_secret(&[]),
+            decoding_key: DecodingKey::from_secret(b"test-secret").unwrap(),
         };
         cache.replace_keys(vec![key2]);
         assert!(cache.get_key("k1").is_none());
@@ -707,7 +705,7 @@ mod tests {
         let key = JwkKey {
             kid: "k1".to_string(),
             algorithm: Algorithm::RS256,
-            decoding_key: DecodingKey::from_secret(&[]),
+            decoding_key: DecodingKey::from_secret(b"test-secret").unwrap(),
         };
         cache.replace_keys(vec![key]);
         assert!(!cache.is_stale());
@@ -727,22 +725,25 @@ mod tests {
         assert!(result.is_err());
     }
 
-    // Validation-level tests for claim type confusion (CVE-2026-25537).
-    // A claim with the wrong JSON type deserializes to TryParse::FailedToParse,
-    // which jsonwebtoken treats like an absent claim — skipping the check
-    // entirely. Every claim we validate must fail closed instead.
+    // Validation-level regression tests for claim type confusion
+    // (CVE-2026-25537). Every claim we validate must fail closed when malformed
+    // or missing.
     fn sign_hs256(payload: serde_json::Value) -> String {
         jsonwebtoken::encode(
             &jsonwebtoken::Header::new(Algorithm::HS256),
             &payload,
-            &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+            &jsonwebtoken::EncodingKey::from_secret(b"test-secret").unwrap(),
         )
         .unwrap()
     }
 
     fn decode_hs256(token: &str, validation: &Validation) -> bool {
-        jsonwebtoken::decode::<Value>(token, &DecodingKey::from_secret(b"test-secret"), validation)
-            .is_ok()
+        jsonwebtoken::decode::<Value>(
+            token,
+            &DecodingKey::from_secret(b"test-secret").unwrap(),
+            validation,
+        )
+        .is_ok()
     }
 
     fn now() -> u64 {
