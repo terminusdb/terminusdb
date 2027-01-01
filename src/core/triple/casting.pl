@@ -29,6 +29,7 @@
  */
 
 :- use_module(literals).
+:- use_module(library(debug)).
 
 :- use_module(core(util)).
 :- use_module(core(triple/base_type)).
