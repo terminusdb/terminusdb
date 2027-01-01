@@ -41,6 +41,38 @@
 % support directory listing.
 user:resource(plugins, 'builtin_plugins').
 
+% The plugins are consulted at runtime rather than compiled into the
+% state, so their library dependencies are invisible to qsave's
+% dependency analysis. Preload the libraries the built-in plugins import
+% — mostly the SWI HTTP stack, which nothing else uses now that Rust
+% serves HTTP — or a bare binary without the SWI installation on disk
+% fails to load them. When a plugin gains a library dependency, add it
+% here; the single-binary smoke test fails loudly when one is missing.
+:- use_module(library(http/http_server)).
+:- use_module(library(http/http_client)).
+:- use_module(library(http/http_open)).
+:- use_module(library(http/http_header)).
+:- use_module(library(http/http_stream)).
+:- use_module(library(http/http_dispatch)).
+:- use_module(library(http/http_parameters)).
+:- use_module(library(http/http_json)).
+:- use_module(library(http/json)).
+:- use_module(library(http/http_authenticate)).
+:- use_module(library(http/thread_httpd)).
+:- use_module(library(url)).
+:- use_module(library(utf8)).
+:- use_module(library(base64)).
+:- use_module(library(date)).
+:- use_module(library(debug)).
+:- use_module(library(process)).
+:- use_module(library(random)).
+:- use_module(library(readutil)).
+:- use_module(library(pcre)).
+:- use_module(library(ordsets)).
+:- use_module(library(pairs)).
+:- use_module(library(aggregate)).
+:- use_module(library(uri)).
+
 main :-
     initialize_flags,
     bootstrap_files,
