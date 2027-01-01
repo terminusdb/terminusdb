@@ -97,8 +97,11 @@ cli_toplevel :-
     ;   catch_with_backtrace(
             update_system_graphs,
             Store_Upgrade_Error,
-            (   format(user_error, '~N[ERROR] Store upgrade failed:~n', []),
-                report_unexpected_error(Store_Upgrade_Error),
+            (   (   Store_Upgrade_Error = error(configuration_error(Message), _)
+                ->  format(user_error, '~N[ERROR] ~s~n', [Message])
+                ;   format(user_error, '~N[ERROR] Store upgrade failed:~n', []),
+                    report_unexpected_error(Store_Upgrade_Error)
+                ),
                 halt(1)))
     ),
     % Better error handling here...
@@ -1496,7 +1499,13 @@ opt_spec(store,init,'terminusdb store init OPTIONS',
            longflags([force]),
            shortflags([f]),
            default(false),
-           help('force the creation of a new store even when one already exists')]]).
+           help('force the creation of a new store even when one already exists')],
+          [opt(store),
+           type(atom),
+           shortflags([s]),
+           longflags([store]),
+           meta('DIR'),
+           help('Storage root directory. Overrides TERMINUSDB_STORE and TERMINUSDB_SERVER_DB_PATH (default ~~/.terminusdb). The db lives at <root>/db, vectorlink at <root>/vectorlink.')]]).
 opt_spec(triples,dump,'terminusdb triples dump GRAPH_SPEC',
          'Dump an RDF string.',
          [[opt(help),
@@ -1743,6 +1752,12 @@ run_(_) :-
 apply_serve_env_defaults([serve|Rest]) :-
     !,
     opt_spec_expanded(serve, _, _, Spec),
+    (   catch(opt_parse(Spec, Rest, Opts, _Positional), _, fail)
+    ->  serve_env_options(Opts)
+    ;   true).
+apply_serve_env_defaults([store,init|Rest]) :-
+    !,
+    opt_spec_expanded(store, init, _, _, Spec),
     (   catch(opt_parse(Spec, Rest, Opts, _Positional), _, fail)
     ->  serve_env_options(Opts)
     ;   true).
@@ -2793,6 +2808,7 @@ run_command(capability,revoke,[User,Scope|Roles],Opts) :-
     ),
     format(current_output, 'Capability successfully revoked~n', []).
 run_command(store,init, _, Opts) :-
+    serve_env_options(Opts),
     (   option(key(Key), Opts)
     ->  true
     ;   format(current_output, "You must supply an administrator key to initialize the database!~n",[]),
