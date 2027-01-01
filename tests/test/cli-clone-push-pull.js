@@ -107,8 +107,8 @@ describe('cli-clone-push-pull', function () {
       'http://' + util.randomString() + ':65535/' + util.randomString(),
     ]
     // We run this at least twice to make sure that the error is the same.
-    // Previously, the database would be created during the first run, and the
-    // second run had a different error.
+    // A clone that creates its database on the first attempt would error
+    // differently on the second; both attempts must fail identically.
     for (const url of urls) {
       await execEnv(cmd + ' ' + url)
         .then((r) => {

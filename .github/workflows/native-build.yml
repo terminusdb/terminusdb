@@ -112,20 +112,23 @@ jobs:
           # Share one cache entry across jobs: v2 defaults add-job-id-key
           # to true, which would give each job its own key.
           add-job-id-key: false
-          # Distinct from the clippy job's entry and rotates away from the
-          # previously clippy-poisoned Linux-x64 key.
+          # Distinct from the clippy job's entry — a cache shared with
+          # clippy can poison the build artifacts.
           shared-key: native
 
       - name: Build
         run: make
 
       # Rust unit tests run here — native speed on a warm cargo cache.
-      # They used to run only inside the docker image builds, where they
-      # cost seventeen uncacheable minutes and were the sole place test
-      # code even compiled.
+      # Inside docker image builds they are uncacheable, so every build
+      # would pay full test compile+run time regardless of what changed,
+      # and test-code compile errors would surface only after the build.
+      # cargo test, not cargo swipl test: the swipl plugin only arranges
+      # the runtime library path, which install-swi-prolog already exports
+      # through GITHUB_ENV.
       - name: Rust unit tests
         working-directory: src/rust
-        run: TERMINUSDB_ENABLE_OPTIMIZER=false cargo swipl test --release
+        run: TERMINUSDB_ENABLE_OPTIMIZER=false cargo test --release
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7

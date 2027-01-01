@@ -3,7 +3,7 @@
 //! When TERMINUSDB_EMBEDDED_APPS_DIR points at an assembled applications
 //! tree (set only by the single-file release build), every file in it is
 //! compiled into the library and served from memory. Otherwise the table is
-//! empty and static files are served from disk as before.
+//! empty and static files are served from disk.
 
 use std::env;
 use std::fs;

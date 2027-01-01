@@ -3028,9 +3028,9 @@ initialise_signals(Argv) :-
         % commands instead halt directly in the handler — halt cannot be
         % intercepted by any catch, so Ctrl+C exits 130 no matter which
         % catch or retry site the signal lands in. Exception propagation
-        % was the previous design and was unfixable: catches across the
-        % codebase (the option-parser error handler, transaction retry)
-        % swallowed the signal or repackaged it as a generic error.
+        % cannot provide this: catches in the call stack — the option-parser
+        % error handler, transaction retry — swallow signals or repackage
+        % them as generic errors.
         (   Argv = [Cmd|_],
             memberchk(Cmd, [serve, mcp])
         ->  on_signal(int, _, throw)

@@ -44,8 +44,8 @@ user:resource(plugins, 'builtin_plugins').
 % The plugins are consulted at runtime rather than compiled into the
 % state, so their library dependencies are invisible to qsave's
 % dependency analysis. Preload the libraries the built-in plugins import
-% — mostly the SWI HTTP stack, which nothing else uses now that Rust
-% serves HTTP — or a bare binary without the SWI installation on disk
+% — mostly the SWI HTTP stack, which has no consumer outside the
+% plugins since Rust serves HTTP — or a bare binary without the SWI installation on disk
 % fails to load them. When a plugin gains a library dependency, add it
 % here; the single-binary smoke test fails loudly when one is missing.
 :- use_module(library(http/http_server)).
