@@ -2092,6 +2092,7 @@ mod tests {
         let router = build_static_router(vec![PluginStaticPath {
             prefix: "/app".to_string(),
             directory: app_dir.to_string_lossy().into_owned(),
+            embed_key: app_dir.to_string_lossy().into_owned(),
             fallback: None,
             not_found: None,
             auth: "none".to_string(),
@@ -2131,6 +2132,7 @@ mod tests {
         let router = build_static_router(vec![PluginStaticPath {
             prefix: "/app".to_string(),
             directory: app_dir.to_string_lossy().into_owned(),
+            embed_key: app_dir.to_string_lossy().into_owned(),
             fallback: None,
             not_found: None,
             auth: "none".to_string(),
@@ -2391,6 +2393,7 @@ mod tests {
         let router = build_static_router(vec![PluginStaticPath {
             prefix: "/app".to_string(),
             directory: app_dir.to_string_lossy().into_owned(),
+            embed_key: app_dir.to_string_lossy().into_owned(),
             fallback: None,
             not_found: None,
             auth: "none".to_string(),
