@@ -1780,7 +1780,6 @@ run_command(test,_Positional,Opts) :-
     ->  halt(0)
     ;   halt(1)).
 run_command(serve,_Positional,Opts) :-
-    print_banner,
     (   api_report_errors(
             server,
             (   serve_env_options(Opts),
@@ -2794,7 +2793,6 @@ run_command(capability,revoke,[User,Scope|Roles],Opts) :-
     ),
     format(current_output, 'Capability successfully revoked~n', []).
 run_command(store,init, _, Opts) :-
-    print_banner,
     (   option(key(Key), Opts)
     ->  true
     ;   format(current_output, "You must supply an administrator key to initialize the database!~n",[]),
@@ -2803,6 +2801,7 @@ run_command(store,init, _, Opts) :-
     api_report_errors(
         store_init,
         initialize_database(Key,Force)),
+    print_banner,
     (   log_format(json)
     ->  format('{"message": "Successfully initialised database.", "severity": "INFO"}~n', [])
     ;   format('Successfully initialised database.~n')).

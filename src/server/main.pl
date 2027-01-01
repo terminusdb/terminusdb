@@ -78,6 +78,7 @@ plugins:readiness_component(dbs).
 % html_write no longer needed after busy_loading simplified to CGI-style 503
 :- use_module(library(aggregate)).
 :- use_module(library(lists), [member/2]).
+:- use_module(cli(banner), [print_banner/0]).
 :- use_module(library(time), [call_with_time_limit/2]).
 :- use_module(library(plunit)).
 :- use_module(library(debug), [assertion/1]).
@@ -158,6 +159,7 @@ terminus_server(Argv,Wait) :-
     % resolves and rethrows the first failure, preserving the old
     % abort-on-init-error semantics for detached init.
     (   format(string(ListenSpec), '~w:~w', [ListenAddress, Port]),
+        print_banner,
         welcome_banner(ListenSpec,Argv),
         run_post_server_startup_hooks(Backend, Port),
         catch(triple_store(_Store), % ensure triple store has been set up by retrieving it once
