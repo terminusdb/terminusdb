@@ -91,7 +91,7 @@ cli_toplevel :-
     % serve's --port/--store envs must land before update_system_graphs
     % opens (and tables) db_path.
     apply_serve_env_defaults(Argv),
-    initialise_signals,
+    initialise_signals(Argv),
     (   store_free_invocation(Argv)
     ->  true
     ;   catch_with_backtrace(
@@ -3019,12 +3019,27 @@ report_unexpected_error(Error) :-
         print_prolog_backtrace(user_error, Stack)
     ;   true).
 
-initialise_signals :-
+initialise_signals(Argv) :-
     (   current_prolog_flag(unix, true)
     ->  on_signal(hup, _, shutdown_signal),
         on_signal(term, _, shutdown_signal),
-        on_signal(int, _, throw)
+        % Serve and mcp unwind gracefully: the thrown signal propagates
+        % through the server loop, which shuts down cleanly. One-shot
+        % commands instead halt directly in the handler — halt cannot be
+        % intercepted by any catch, so Ctrl+C exits 130 no matter which
+        % catch or retry site the signal lands in. Exception propagation
+        % was the previous design and was unfixable: catches across the
+        % codebase (the option-parser error handler, transaction retry)
+        % swallowed the signal or repackaged it as a generic error.
+        (   Argv = [Cmd|_],
+            memberchk(Cmd, [serve, mcp])
+        ->  on_signal(int, _, throw)
+        ;   on_signal(int, _, interrupt_exit)
+        )
     ;   true).
+
+interrupt_exit(_) :-
+    halt(130).
 
 shutdown_signal(_Signal) :-
     thread_send_message(main, stop).
