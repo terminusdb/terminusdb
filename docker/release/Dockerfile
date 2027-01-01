@@ -95,17 +95,38 @@ RUN . ./UI_VERSIONS \
   && curl -fsSL "https://github.com/terminusdb-org/tdb-data/releases/download/${TDB_DATA_VERSION}/tdb-data-${TDB_DATA_VERSION#v}.tar.gz" \
      | tar xzf - -C app/data/dist
 
-FROM swipl-static AS rust-builder
+FROM swipl-static AS rust-builder-base
+ARG CARGO_NET_GIT_FETCH_WITH_CLI=true
 RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal
 ENV PATH=/root/.cargo/bin:$PATH
+# cargo-chef splits dependency compilation from workspace compilation: the
+# dependency layer survives source edits and is only invalidated when the
+# lockfile or a workspace manifest changes.
+RUN cargo install cargo-chef --locked
 WORKDIR /app/rust
+
+# Dependency recipe: derived only from workspace manifests and Cargo.lock.
+FROM rust-builder-base AS rust-planner
+COPY src/rust src/rust/
+RUN cd src/rust && cargo chef prepare --recipe-path /app/rust/recipe.json
+
+# Compile all dependencies once; reused until the lockfile changes.
+FROM rust-builder-base AS rust-deps
+COPY --from=rust-planner /app/rust/recipe.json src/rust/recipe.json
+RUN cd src/rust && cargo chef cook --release --recipe-path recipe.json
+
+# Sources land on top of the cached dependency layer, so only workspace
+# crates recompile. The target dir is deleted afterwards to keep this layer
+# thin under cache-to mode=max.
+FROM rust-deps AS rust-builder
+ARG CARGO_NET_GIT_FETCH_WITH_CLI=true
 COPY distribution/Makefile.rust Makefile
 COPY src/rust src/rust/
 # The applications are compiled into the library and served from memory;
 # see terminusdb-webserver/build.rs.
 COPY --from=apps-assembler /apps /apps
 ENV TERMINUSDB_EMBEDDED_APPS_DIR=/apps
-RUN DIST=community make
+RUN DIST=community make && rm -rf src/rust/target
 
 FROM swipl-static AS binary-builder
 ARG TERMINUSDB_GIT_HASH=null
