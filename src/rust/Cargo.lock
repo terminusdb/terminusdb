@@ -6437,7 +6437,6 @@ version = "0.2.0"
 dependencies = [
  "base64 0.13.1",
  "chrono",
- "encoding_rs",
  "hex",
  "rug",
  "swipl",
