@@ -31,6 +31,7 @@
 % so per-invocation startup stays cheap (hook entry points degrade cleanly —
 % invoked via findall/forall, with shipping defaults in core modules).
 :- use_module(core(plugins), [load_plugins/0]).
+:- use_module(cli(banner), [print_banner/0, print_banner/2]).
 % The mcp entry point lives in the builtin plugin (loaded by load_plugins).
 % Declaring it multifile here keeps qsave's undefined-predicate check from
 % flagging the qualified call, without pulling the plugin into the state.
@@ -66,8 +67,18 @@ store_free_invocation(Argv) :-
         member(Help_Flag, Argv)
     ).
 
+%% normalize_argv(+Argv0, -Argv) is det.
+%
+%  Shortcuts expanded before any dispatch or store logic inspects the
+%  arguments: -v is --version, and bare init is store init, so a new
+%  user can type the obvious thing.
+normalize_argv(['-v'|Rest], ['--version'|Rest]) :- !.
+normalize_argv([init|Rest], [store,init|Rest]) :- !.
+normalize_argv(Argv, Argv).
+
 cli_toplevel :-
-    current_prolog_flag(argv, Argv),
+    current_prolog_flag(argv, Argv0),
+    normalize_argv(Argv0, Argv),
     % One-shot commands exit right after running — SWI's background
     % atom-GC daemon buys nothing and can still be collecting at halt,
     % producing "threads wouldn't die: [gc]" on stderr. Serve and mcp
@@ -1705,11 +1716,14 @@ run_([Command|_Rest]) :-
     format(current_output, "terminusdb ~s [subcommand]~n~twhere subcommand is one of: ~q~n", [Command, Subcommands]),
     format(current_output, "type: terminusdb ~s [subcommand] --help for more details~n", [Command]).
 run_(['--version'|_]) :-
-    terminusdb_version(TerminusDB_Version),
-    current_prolog_flag(terminusdb_git_hash, Git_Hash),
-    terminus_store_version(TerminusDB_Store_Version),
-    format(user_output, "TerminusDB v~s (~s)~n", [TerminusDB_Version, Git_Hash]),
-    format(user_output, "terminusdb-store v~s~n", [TerminusDB_Store_Version]).
+    print_banner(version, Shown),
+    (   Shown = true
+    ->  true
+    ;   terminusdb_version(TerminusDB_Version),
+        current_prolog_flag(terminusdb_git_hash, Git_Hash),
+        terminus_store_version(TerminusDB_Store_Version),
+        format(user_output, "TerminusDB v~s (~s)~n", [TerminusDB_Version, Git_Hash]),
+        format(user_output, "terminusdb-store v~s~n", [TerminusDB_Store_Version])).
 run_(_) :-
     setof(Command, command(Command), Commands),
     format(current_output, "terminusdb [command]~n~twhere command is one of: ~w~n", [Commands]),
@@ -1766,6 +1780,7 @@ run_command(test,_Positional,Opts) :-
     ->  halt(0)
     ;   halt(1)).
 run_command(serve,_Positional,Opts) :-
+    print_banner,
     (   api_report_errors(
             server,
             (   serve_env_options(Opts),
@@ -2779,6 +2794,7 @@ run_command(capability,revoke,[User,Scope|Roles],Opts) :-
     ),
     format(current_output, 'Capability successfully revoked~n', []).
 run_command(store,init, _, Opts) :-
+    print_banner,
     (   option(key(Key), Opts)
     ->  true
     ;   format(current_output, "You must supply an administrator key to initialize the database!~n",[]),
