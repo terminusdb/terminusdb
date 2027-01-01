@@ -60,8 +60,8 @@ jobs:
           path: artifact/
           retention-days: 30
 
-  cli-tests:
-    name: "CLI Tests (linux/${{ matrix.arch }})"
+  smoke:
+    name: "Smoke (linux/${{ matrix.arch }})"
     needs: build
     strategy:
       fail-fast: false
@@ -120,18 +120,10 @@ jobs:
             fi
           done
 
-      - name: Install NodeJS
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      - name: Run CLI tests
-        run: |
-          export TERMINUSDB_EXEC_PATH="$GITHUB_WORKSPACE/dist/terminusdb-linux-${{ matrix.arch }}"
-          cd tests
-          npm ci
-          npm run test-cli
-
+      # The full CLI suite runs in the native integration job — per-invocation
+      # startup cost of the embedded foreign libraries makes it prohibitively
+      # slow against the static binary, and the duplication buys nothing. The
+      # boot, store init and embedded-app checks above are the static smoke.
       - name: Stop test server
         if: ${{ always() }}
         run: kill "$(cat server.pid)" 2>/dev/null || true
