@@ -192,13 +192,16 @@ jobs:
         run: make test
 
   inter-tests:
-    name: "Integration Tests (${{ matrix.os }})"
+    name: "Integration Tests (${{ matrix.os }}, ${{ matrix.suite }})"
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-26.04
+            suite: api
+          - os: ubuntu-26.04
+            suite: cli
           # macOS is paused, not erased: reinstate when GitHub macOS
           # runners are viable again. The swipl install step and the
           # static-binary pipeline are Linux-only and need a macOS path
@@ -251,15 +254,20 @@ jobs:
         with:
           node-version: '24'
 
+      # The cli leg overlaps the api leg in wall time rather than
+      # extending it — the suite is a matrix dimension, not a tail step.
       - name: Run tests
         run: |
-            cd tests
-            npm ci
-            npm run check
+          cd tests
+          npm ci
+          npm run check
+          if [ "${{ matrix.suite }}" = "cli" ]; then
+            npm run test-cli
+          else
             npm run test-nocli
             npm run test-dataversion
             npm run test-served
-            npm run test-cli
+          fi
 
       - name: Stop TerminusDB
         run: |
