@@ -59,12 +59,45 @@ RUN libdir=$(swipl --dump-runtime-variables | sed -n 's/^PLLIBDIR="\(.*\)";.*/\1
   && rm -f "$libdir/libswipl.a" \
   && ar crs "$libdir/libswipl.a"
 
+# Build the dashboard's generated asset (converts openapi.yaml to JSON).
+FROM node:22-slim AS dashboard-build
+WORKDIR /app/dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci --omit=dev
+COPY dashboard/build.js .
+COPY docs/openapi.yaml ../docs/openapi.yaml
+RUN node build.js
+
+# Assemble the SPA applications (dashboard, tdb-admin, tdb-data) into the
+# layout the webserver registrations use. The rust-builder stage compiles
+# this tree into librust; when the on-disk directory is missing the axum
+# static router serves the same paths from the embedded bytes.
+FROM ubuntu:22.04 AS apps-assembler
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /apps
+COPY UI_VERSIONS UI_VERSIONS
+COPY dashboard/src/index.html dashboard/src/api.html dashboard/src/
+COPY dashboard/src/output.css dashboard/src/assets/
+COPY dashboard/src/assets/scalar-init.js dashboard/src/assets/
+COPY --from=dashboard-build /app/dashboard/src/assets/openapi.json dashboard/src/assets/
+RUN . ./UI_VERSIONS \
+  && mkdir -p app/admin/dist app/data/dist \
+  && curl -fsSL "https://github.com/terminusdb-org/tdb-admin/releases/download/${TDB_ADMIN_VERSION}/tdb-admin-${TDB_ADMIN_VERSION#v}.tar.gz" \
+     | tar xzf - -C app/admin/dist \
+  && curl -fsSL "https://github.com/terminusdb-org/tdb-data/releases/download/${TDB_DATA_VERSION}/tdb-data-${TDB_DATA_VERSION#v}.tar.gz" \
+     | tar xzf - -C app/data/dist
+
 FROM swipl-static AS rust-builder
 RUN curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal
 ENV PATH=/root/.cargo/bin:$PATH
 WORKDIR /app/rust
 COPY distribution/Makefile.rust Makefile
 COPY src/rust src/rust/
+# The applications are compiled into the library and served from memory;
+# see terminusdb-webserver/build.rs.
+COPY --from=apps-assembler /apps /apps
+ENV TERMINUSDB_EMBEDDED_APPS_DIR=/apps
 RUN DIST=community make
 
 FROM swipl-static AS binary-builder

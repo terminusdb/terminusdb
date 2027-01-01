@@ -47,6 +47,9 @@ pub struct PluginRoute {
 pub struct PluginStaticPath {
     pub prefix: String,
     pub directory: String,
+    /// The registration-relative directory key used to look up files in the
+    /// embedded application table when the directory does not exist on disk.
+    pub embed_key: String,
     pub fallback: Option<String>,
     pub not_found: Option<String>,
     pub auth: String,
@@ -1489,6 +1492,7 @@ pub fn collect_static_paths(
     while attempt_opt(open_call.next_solution())?.is_some() {
         let prefix = term_to_string(&prefix_term)?;
         let directory = term_to_string(&directory_term)?;
+        let embed_key = directory.clone();
         let directory = resolve_static_directory(&directory)
             .to_string_lossy()
             .into_owned();
@@ -1513,6 +1517,7 @@ pub fn collect_static_paths(
         paths.push(PluginStaticPath {
             prefix,
             directory,
+            embed_key,
             fallback,
             not_found,
             auth: auth.name(),
@@ -1647,13 +1652,28 @@ pub fn build_static_router(static_paths: Vec<PluginStaticPath>) -> Router {
         let fallback = static_path.fallback.as_ref().map(|f| dir.join(f));
         let not_found = static_path.not_found.as_ref().map(|f| dir.join(f));
         let csp_nonce = static_path.csp_nonce;
+        let embed_key = std::sync::Arc::new(static_path.embed_key.clone());
+        let embed_fallback = static_path.fallback.clone();
+        let embed_not_found = static_path.not_found.clone();
 
         let root_handler = {
             let dir = dir.clone();
             let fallback = fallback.clone();
             let not_found = not_found.clone();
+            let embed_key = embed_key.clone();
+            let embed_fallback = embed_fallback.clone();
+            let embed_not_found = embed_not_found.clone();
             move || async move {
-                serve_static_file(&dir, fallback.as_deref(), not_found.as_deref(), "/").await
+                serve_static_file(
+                    &dir,
+                    fallback.as_deref(),
+                    not_found.as_deref(),
+                    "/",
+                    &embed_key,
+                    embed_fallback.as_deref(),
+                    embed_not_found.as_deref(),
+                )
+                .await
             }
         };
 
@@ -1662,7 +1682,16 @@ pub fn build_static_router(static_paths: Vec<PluginStaticPath>) -> Router {
             let fallback = fallback.clone();
             let not_found = not_found.clone();
             move |Path(uri_path): Path<String>| async move {
-                serve_static_file(&dir, fallback.as_deref(), not_found.as_deref(), &uri_path).await
+                serve_static_file(
+                    &dir,
+                    fallback.as_deref(),
+                    not_found.as_deref(),
+                    &uri_path,
+                    &embed_key,
+                    embed_fallback.as_deref(),
+                    embed_not_found.as_deref(),
+                )
+                .await
             }
         };
 
@@ -1804,6 +1833,86 @@ pub fn build_stream_router(streams: Vec<PluginStream>) -> Router {
     router
 }
 
+include!(concat!(env!("OUT_DIR"), "/embedded_apps.rs"));
+
+/// Serve a file from the applications embedded in the binary at build time.
+///
+/// `dir_key` is the registration-relative directory (e.g. `dashboard/src`),
+/// which the build-time layout mirrors. Mirrors the disk serving logic:
+/// exact file first, then `index.html` below it, then the SPA fallback, then
+/// the custom or default 404. Path traversal is rejected the same way.
+fn serve_embedded_file(
+    dir_key: &str,
+    fallback: Option<&str>,
+    not_found: Option<&str>,
+    uri_path: &str,
+) -> Response<Body> {
+    let not_found = not_found.map(str::to_string);
+
+    let mut is_valid = true;
+    let mut rel = String::new();
+    let decoded_path = percent_decode_str(uri_path).decode_utf8_lossy();
+    for component in StdPath::new(decoded_path.as_ref()).components() {
+        match component {
+            Component::Normal(name) => {
+                rel.push('/');
+                rel.push_str(&name.to_string_lossy());
+            }
+            Component::RootDir => {}
+            // Reject `..`, Windows prefixes, and other special components.
+            _ => {
+                is_valid = false;
+                break;
+            }
+        }
+    }
+    if !is_valid {
+        return embedded_not_found(&not_found, dir_key);
+    }
+
+    let base = format!("{dir_key}{rel}");
+    let mut candidates = vec![base.clone(), format!("{base}/index.html")];
+    if let Some(f) = fallback {
+        candidates.push(format!("{dir_key}/{f}"));
+    }
+    for candidate in candidates {
+        if let Some(bytes) = embedded_lookup(&candidate) {
+            return embedded_response(&candidate, bytes);
+        }
+    }
+
+    embedded_not_found(&not_found, dir_key)
+}
+
+fn embedded_lookup(path: &str) -> Option<&'static [u8]> {
+    EMBEDDED_APPS
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, bytes)| *bytes)
+}
+
+fn embedded_response(path: &str, bytes: &'static [u8]) -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, static_mime_type(StdPath::new(path)))
+        .body(Body::from(bytes))
+        .unwrap()
+}
+
+fn embedded_not_found(not_found: &Option<String>, dir_key: &str) -> Response<Body> {
+    if let Some(page) = not_found {
+        let key = format!("{dir_key}/{page}");
+        if let Some(bytes) = embedded_lookup(&key) {
+            return Response::builder()
+                .status(StatusCode::NOT_FOUND)
+                .header(header::CONTENT_TYPE, static_mime_type(StdPath::new(&key)))
+                .body(Body::from(bytes))
+                .unwrap();
+        }
+    }
+    not_found_response()
+}
+
 /// Serve a static file for a single plugin-registered prefix.
 ///
 /// The request path is resolved relative to `dir`, percent-decoded, and checked
@@ -1816,10 +1925,19 @@ async fn serve_static_file(
     fallback: Option<&StdPath>,
     not_found: Option<&StdPath>,
     uri_path: &str,
+    embed_key: &str,
+    embed_fallback: Option<&str>,
+    embed_not_found: Option<&str>,
 ) -> Response<Body> {
     let canonical_dir = match tokio::fs::canonicalize(dir).await {
         Ok(d) => d,
-        Err(_) => return not_found_response(),
+        // The directory does not exist on disk: serve from the applications
+        // embedded in the binary, if any. This is the single-file release
+        // path; development checkouts and docker images have the files on
+        // disk and never get here.
+        Err(_) => {
+            return serve_embedded_file(embed_key, embed_fallback, embed_not_found, uri_path)
+        }
     };
 
     let decoded_path = percent_decode_str(uri_path).decode_utf8_lossy();
