@@ -60,13 +60,19 @@ describe('cli-clone-push-pull', function () {
       'http://localhost:65535/' + util.randomString(),
     ], { env: envs })
 
-    let stdout = ''
     let stderr = ''
     let interrupt
+    // The prompt itself is invisible — SWI suppresses it when stdin is
+    // not a tty — so the only observable is the message preceding the
+    // clone. Between them sits variable work (local database creation,
+    // fetch setup), which is why a tight delay races on loaded runners:
+    // the signal must land inside the blocking password read, or the
+    // process reaches the prompt afterwards and blocks forever. 800ms
+    // makes the window theoretical rather than real.
+    // stdout must be consumed so the pipe cannot fill and block the child
     child.stdout.on('data', (data) => {
-      stdout += data
-      if (!interrupt && stdout.includes('Cloning the remote')) {
-        interrupt = setTimeout(() => child.kill('SIGINT'), 100)
+      if (!interrupt && data.toString().includes('Cloning the remote')) {
+        interrupt = setTimeout(() => child.kill('SIGINT'), 800)
       }
     })
     child.stderr.on('data', (data) => { stderr += data })
@@ -75,7 +81,7 @@ describe('cli-clone-push-pull', function () {
       const timeout = setTimeout(() => {
         child.kill('SIGKILL')
         reject(new Error('clone did not exit after SIGINT'))
-      }, 4000)
+      }, 8000)
 
       child.on('error', reject)
       child.on('close', (code) => {
