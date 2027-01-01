@@ -69,10 +69,17 @@ jobs:
   # sources and foreign library on the runner (unit tests run through swipl,
   # not the binary) and for the integration tests that need the checkout's
   # plugins on disk. amd64 only.
+  # The matrix jobs must always run, even when nothing relevant changed:
+  # a job-level `if` skips the matrix before expansion, and GitHub then
+  # posts a single placeholder with the literal unexpanded name — the
+  # expanded per-leg names that branch protection requires stay pending
+  # forever and the PR can never merge. The relevance decision therefore
+  # lives on the steps: irrelevant changes boot each leg, do nothing, and
+  # report success in seconds. The artifact lanes (static binaries, arm64
+  # image) are not required checks, so they keep the cheaper job-level gate.
   build:
     name: "Build (${{ matrix.os }})"
     needs: changes
-    if: ${{ needs.changes.outputs.relevant_changed == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,12 +94,15 @@ jobs:
 
     steps:
       - name: Checkout repository
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
 
       - name: Install swi-prolog
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: ./.github/install-swi-prolog.sh 11.0.4
 
       - name: Checkout tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
         with:
           repository: terminusdb-org/tus
@@ -100,15 +110,18 @@ jobs:
           ref: v0.0.17
 
       - name: Install tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           swipl -g "ignore(catch(pack_install('file://$GITHUB_WORKSPACE/tus', [interactive(false)]), _, fail))" \
                -g "ignore(catch(pack_attach('$GITHUB_WORKSPACE/tus', []), _, fail))" \
                -g "(use_module(library(tus)) -> writeln(tus_ok) ; halt(1))" -g halt
 
       - name: Install Protobuf Compiler
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
       - name: Cache Rust build
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src/rust
@@ -120,6 +133,7 @@ jobs:
           shared-key: native
 
       - name: Build
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: make
 
       # Rust unit tests run here — native speed on a warm cargo cache.
@@ -130,10 +144,12 @@ jobs:
       # the runtime library path, which install-swi-prolog already exports
       # through GITHUB_ENV.
       - name: Rust unit tests
+        if: needs.changes.outputs.relevant_changed == 'true'
         working-directory: src/rust
         run: TERMINUSDB_ENABLE_OPTIMIZER=false cargo test --release
 
       - name: Upload build artifact
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: terminusdb-build-${{ matrix.os }}
@@ -154,7 +170,7 @@ jobs:
     # disjoint, non-empty, full coverage before the leg runs anything. When
     # changing the shard count, every entry's shards value changes with it.
     name: "Unit Tests (${{ matrix.os }}, shard ${{ matrix.shard }})"
-    needs: build
+    needs: [changes, build]
     strategy:
       fail-fast: false
       matrix:
@@ -180,12 +196,15 @@ jobs:
 
     steps:
       - name: Checkout repository
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
 
       - name: Install swi-prolog
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: ./.github/install-swi-prolog.sh 11.0.4
 
       - name: Checkout tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
         with:
           repository: terminusdb-org/tus
@@ -193,29 +212,34 @@ jobs:
           ref: v0.0.17
 
       - name: Install tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           swipl -g "ignore(catch(pack_install('file://$GITHUB_WORKSPACE/tus', [interactive(false)]), _, fail))" \
                -g "ignore(catch(pack_attach('$GITHUB_WORKSPACE/tus', []), _, fail))" \
                -g "(use_module(library(tus)) -> writeln(tus_ok) ; halt(1))" -g halt
 
       - name: Download build artifact
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/download-artifact@v8
         with:
           name: terminusdb-build-${{ matrix.os }}
           path: .
 
       - name: Make binary executable
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: chmod +x terminusdb
 
       - name: Verify shard coverage
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: make check-shards SHARDS=${{ matrix.shards }}
 
       - name: Unit tests
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: make test-shard SHARD=${{ matrix.shard }} SHARDS=${{ matrix.shards }}
 
   inter-tests:
     name: "Integration Tests (${{ matrix.os }}, ${{ matrix.suite }})"
-    needs: build
+    needs: [changes, build]
     strategy:
       fail-fast: false
       matrix:
@@ -233,12 +257,15 @@ jobs:
 
     steps:
       - name: Checkout repository
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
 
       - name: Install swi-prolog
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: ./.github/install-swi-prolog.sh 11.0.4
 
       - name: Checkout tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/checkout@v7
         with:
           repository: terminusdb-org/tus
@@ -246,25 +273,30 @@ jobs:
           ref: v0.0.17
 
       - name: Install tus
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           swipl -g "ignore(catch(pack_install('file://$GITHUB_WORKSPACE/tus', [interactive(false)]), _, fail))" \
                -g "ignore(catch(pack_attach('$GITHUB_WORKSPACE/tus', []), _, fail))" \
                -g "(use_module(library(tus)) -> writeln(tus_ok) ; halt(1))" -g halt
 
       - name: Download build artifact
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/download-artifact@v8
         with:
           name: terminusdb-build-${{ matrix.os }}
           path: .
 
       - name: Make binary executable
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: chmod +x terminusdb
 
       - name: Init TerminusDB
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           ./terminusdb store init
 
       - name: Start TerminusDB
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           export TERMINUSDB_PLUGINS_PATH="$GITHUB_WORKSPACE/plugins"
           ./terminusdb serve &
@@ -272,6 +304,7 @@ jobs:
           sleep 5  # wait for server to start
 
       - name: Install NodeJS
+        if: needs.changes.outputs.relevant_changed == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: '24'
@@ -279,6 +312,7 @@ jobs:
       # The cli leg overlaps the api leg in wall time rather than
       # extending it — the suite is a matrix dimension, not a tail step.
       - name: Run tests
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
           cd tests
           npm ci
@@ -292,6 +326,7 @@ jobs:
           fi
 
       - name: Stop TerminusDB
+        if: needs.changes.outputs.relevant_changed == 'true'
         run: |
             kill $(cat terminusdb.pid)
 
@@ -302,7 +337,8 @@ jobs:
   # image is exercised by the publish workflow instead of per-PR.
   docker-arm64:
     name: "ARM64 Image"
-    needs: [unit-tests, inter-tests]
+    needs: [changes, unit-tests, inter-tests]
+    if: ${{ needs.changes.outputs.relevant_changed == 'true' }}
     uses: ./.github/workflows/docker-arm64-build.yml
     with:
       run_tests: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
