@@ -1935,9 +1935,7 @@ async fn serve_static_file(
         // embedded in the binary, if any. This is the single-file release
         // path; development checkouts and docker images have the files on
         // disk and never get here.
-        Err(_) => {
-            return serve_embedded_file(embed_key, embed_fallback, embed_not_found, uri_path)
-        }
+        Err(_) => return serve_embedded_file(embed_key, embed_fallback, embed_not_found, uri_path),
     };
 
     let decoded_path = percent_decode_str(uri_path).decode_utf8_lossy();
