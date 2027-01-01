@@ -66,19 +66,52 @@ describe('cli-banner', function () {
     expect(out).to.include('already')
   })
 
+  // Spawn serve and watch its output for a marker line with a deadline —
+  // no fixed sleeps: fast machines do not wait, slow ones (the static
+  // binary pays the foreign-library extraction on every invocation) do
+  // not flake. Returns the merged output captured up to the kill.
+  async function bootServe (port, marker, extraEnv = {}, deadlineMs = 45000) {
+    const { spawn } = require('child_process')
+    const proc = spawn(util.terminusdbScript(), ['serve', '--port', String(port)], {
+      env: { ...envs, ...extraEnv },
+    })
+    let out = ''
+    let resolveSeen
+    const seen = new Promise((resolve) => { resolveSeen = resolve })
+    // Event-driven: the kill fires in the same tick the marker's chunk
+    // lands — no poll interval compounding across a test suite. A boot
+    // that crashes instead resolves too, so failure detection is equally
+    // instant rather than a deadline wait.
+    const check = (d) => {
+      out += d
+      if (out.includes(marker)) resolveSeen()
+    }
+    proc.stdout.on('data', check)
+    proc.stderr.on('data', check)
+    proc.on('exit', resolveSeen)
+    await Promise.race([
+      seen,
+      new Promise((resolve) => setTimeout(resolve, deadlineMs)),
+    ])
+    proc.kill('SIGTERM')
+    // Escalate if graceful shutdown outlasts two seconds — a hung boot
+    // should not cost the rest of the deadline.
+    await Promise.race([
+      new Promise((resolve) => proc.on('exit', resolve)),
+      new Promise((resolve) => setTimeout(() => { proc.kill('SIGKILL'); resolve() }, 2000)),
+    ])
+    return out
+  }
+
   it('boots serve without auto-optimize noise', async function () {
     await exec(`${util.terminusdbScript()} store init --key root --force`, { env: envs })
-    const env2 = { ...envs, TERMINUSDB_LOG_LEVEL: 'INFO' }
-    const r = await exec(`${util.terminusdbScript()} serve --port 6481 & sleep 5; kill $!`, { env: env2 }).catch((e) => e)
-    const out = (r.stdout || '') + (r.stderr || '')
+    const out = await bootServe(6481, 'Listening on', { TERMINUSDB_LOG_LEVEL: 'INFO' })
     expect(out).to.include('Listening on')
     expect(out).to.not.include('auto-optimize plugin loaded')
   })
 
   it('warns on boot when the optimizer is disabled', async function () {
-    const env2 = { ...envs, TERMINUSDB_ENABLE_OPTIMIZER: '0', TERMINUSDB_LOG_LEVEL: 'INFO' }
-    const r = await exec(`${util.terminusdbScript()} serve --port 6482 & sleep 5; kill $!`, { env: env2 }).catch((e) => e)
-    const out = (r.stdout || '') + (r.stderr || '')
+    const out = await bootServe(6482, 'Listening on', { TERMINUSDB_ENABLE_OPTIMIZER: '0', TERMINUSDB_LOG_LEVEL: 'INFO' })
     expect(out).to.include('auto-optimize inactive')
   })
 
