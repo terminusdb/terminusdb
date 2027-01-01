@@ -119,6 +119,14 @@ jobs:
       - name: Build
         run: make
 
+      # Rust unit tests run here — native speed on a warm cargo cache.
+      # They used to run only inside the docker image builds, where they
+      # cost seventeen uncacheable minutes and were the sole place test
+      # code even compiled.
+      - name: Rust unit tests
+        working-directory: src/rust
+        run: TERMINUSDB_ENABLE_OPTIMIZER=false cargo swipl test --release
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
@@ -248,6 +256,7 @@ jobs:
             npm run test-nocli
             npm run test-dataversion
             npm run test-served
+            npm run test-cli
 
       - name: Stop TerminusDB
         run: |

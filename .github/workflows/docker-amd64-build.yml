@@ -46,6 +46,7 @@ jobs:
             TERMINUSDB_GIT_HASH=${{ github.sha }}
             TDB_ADMIN_VERSION=${{ env.TDB_ADMIN_VERSION }}
             TDB_DATA_VERSION=${{ env.TDB_DATA_VERSION }}
+            SKIP_TESTS=true
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
