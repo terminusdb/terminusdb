@@ -76,6 +76,11 @@ plugin_dir_candidate(Path) :-
 plugin_dir_candidate(Path) :-
     plugin_path(Path).
 
+% Declared dynamic so the predicate exists even in builds that embed
+% nothing: without any clauses an undeclared predicate does not exist,
+% and even the guard call below would throw instead of failing.
+:- dynamic user:embedded_plugin_file/1.
+
 % When the plugins are embedded in the saved state they are
 % authoritative: load them from the resource archive and never from the
 % on-disk built-in directory, so the binary behaves identically wherever
