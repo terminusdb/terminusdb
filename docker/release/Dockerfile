@@ -23,9 +23,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Link the few non-glibc system libraries statically. Removing only the linker
 # symlinks makes cmake and the linker choose the corresponding .a archives.
-RUN rm -f /usr/lib/*/libgmp.so /usr/lib/*/libz.so /usr/lib/*/libssl.so /usr/lib/*/libcrypto.so \
-  /usr/lib/*/libpcre2-8.so /usr/lib/*/libutf8proc.so /usr/lib/*/libossp-uuid.so \
-  /usr/lib/*/libcrypt.so /usr/lib/*/libtinfo.so
+# libcrypt, libz and libtinfo stay dynamic: their x86_64 static archives are
+# not built with -fPIC and cannot link into the shared plugin modules, and the
+# first two are part of the universal glibc/LSB runtime present on every
+# target system anyway.
+RUN rm -f /usr/lib/*/libgmp.so /usr/lib/*/libssl.so /usr/lib/*/libcrypto.so \
+  /usr/lib/*/libpcre2-8.so /usr/lib/*/libutf8proc.so /usr/lib/*/libossp-uuid.so
 
 WORKDIR /build/src
 RUN wget -q https://www.swi-prolog.org/download/stable/src/swipl-${SWIPL_VERSION}.tar.gz \
