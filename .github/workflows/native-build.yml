@@ -53,17 +53,9 @@ jobs:
             echo "relevant_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The single-file static binaries are built and CLI-tested on both
-  # architectures in the reusable workflow; the same artifacts are what
-  # binary-release.yml publishes on tags.
-  # Artifact lanes wait for the correctness proof: a static binary built
-  # for code that fails its tests is wasted compute, and at pull request
-  # pace the wasted lane congests the shared runners for every other PR.
-  static-binaries:
-    name: "Static binaries (amd64 + arm64)"
-    needs: [changes, unit-tests, inter-tests]
-    if: ${{ needs.changes.outputs.relevant_changed == 'true' }}
-    uses: ./.github/workflows/static-binary.yml
+  # The single-file static binaries are built only by binary-release.yml on
+  # tags, and the arm64 image only by docker-images-publish.yml on release:
+  # at pull request pace the artifact lanes cost more than they prove.
 
   # The development build remains for the test suites that need the Prolog
   # sources and foreign library on the runner (unit tests run through swipl,
@@ -75,8 +67,7 @@ jobs:
   # expanded per-leg names that branch protection requires stay pending
   # forever and the PR can never merge. The relevance decision therefore
   # lives on the steps: irrelevant changes boot each leg, do nothing, and
-  # report success in seconds. The artifact lanes (static binaries, arm64
-  # image) are not required checks, so they keep the cheaper job-level gate.
+  # report success in seconds.
   build:
     name: "Build (${{ matrix.os }})"
     needs: changes
@@ -329,16 +320,3 @@ jobs:
         if: needs.changes.outputs.relevant_changed == 'true'
         run: |
             kill $(cat terminusdb.pid)
-
-  # Only the arm64 image builds on every push/PR (the long pole — starting
-  # with the native build jobs keeps it on the critical path and pushes to
-  # main keep the gha cache warm for the release workflow). It runs the
-  # image test suite on ready PRs and pushes; draft PRs skip it. The amd64
-  # image is exercised by the publish workflow instead of per-PR.
-  docker-arm64:
-    name: "ARM64 Image"
-    needs: [changes, unit-tests, inter-tests]
-    if: ${{ needs.changes.outputs.relevant_changed == 'true' }}
-    uses: ./.github/workflows/docker-arm64-build.yml
-    with:
-      run_tests: ${{ github.event_name != 'pull_request' || github.event.pull_request.draft == false }}
