@@ -1,6 +1,6 @@
 .\" generated with Ronn-NG/v0.10.1
 .\" http://github.com/apjanke/ronn-ng/tree/0.10.1
-.TH "TERMINUSDB" "1" "December 2026" ""
+.TH "TERMINUSDB" "1" "January 2027" ""
 .SH "NAME"
 \fBterminusdb\fR \- command line interface to the terminusdb Graph DBMS
 .SH "SYNOPSIS"
@@ -138,7 +138,7 @@ send prefixes for database
 machine access token
 .TP
 \fB\-u\fR, \fB\-\-user\fR=[value]
-the user on the remote
+the user on the remote (anonymous if omitted)
 .TP
 \fB\-p\fR, \fB\-\-password\fR=[value]
 the password on the remote
@@ -157,7 +157,7 @@ print help for the \fBclone\fR command
 machine access token
 .TP
 \fB\-u\fR, \fB\-\-user\fR=[value]
-the user on the remote
+the user on the remote (anonymous if omitted)
 .TP
 \fB\-p\fR, \fB\-\-password\fR=[value]
 the password on the remote
@@ -197,7 +197,7 @@ the name of the remote to use
 machine access token
 .TP
 \fB\-u\fR, \fB\-\-user\fR=[value]
-the user on the remote
+the user on the remote (anonymous if omitted)
 .TP
 \fB\-p\fR, \fB\-\-password\fR=[value]
 the password on the remote
@@ -219,7 +219,7 @@ the name of the remote to use
 machine access token
 .TP
 \fB\-u\fR, \fB\-\-user\fR=[value]
-the user on the remote
+the user on the remote (anonymous if omitted)
 .TP
 \fB\-p\fR, \fB\-\-password\fR=[value]
 the password on the remote
@@ -387,6 +387,9 @@ Number of results to return
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR=[value]
 Give back additional information on commits
+.TP
+\fB\-d\fR, \fB\-\-diff\fR=[value]
+include the document diff of each commit
 .SS "history"
 \fBterminusdb history DB_SPEC\fR
 .P
@@ -418,6 +421,9 @@ Number of results to return
 .TP
 \fB\-v\fR, \fB\-\-verbose\fR=[value]
 give back schema update information
+.TP
+\fB\-d\fR, \fB\-\-diff\fR=[value]
+include the document diff of each history entry
 .SS "enrich\-history"
 \fBterminusdb enrich\-history DB_SPEC\fR
 .P
@@ -959,6 +965,9 @@ key to use for admin login
 .TP
 \fB\-f\fR, \fB\-\-force\fR=[value]
 force the creation of a new store even when one already exists
+.TP
+\fB\-s\fR, \fB\-\-store\fR=[value]
+Storage root directory\. Overrides TERMINUSDB_STORE and TERMINUSDB_SERVER_DB_PATH (default ~~/\.terminusdb)\. The db lives at \fIroot\fR/db, vectorlink at \fIroot\fR/vectorlink\.
 .SS "triples dump"
 \fBterminusdb triples dump GRAPH_SPEC\fR
 .P
@@ -1106,7 +1115,10 @@ Set the servername to use for\fBterminusdb serve\fR\. Default is \fB127\.0\.0\.1
 Set the port to use for\fBterminusdb serve\fR\. Default is \fB6363\fR\.
 .TP
 \fBTERMINUSDB_SERVER_WORKERS\fR
-Set the number of worker threads to use for \fBterminusdb serve\fR\. Default is \fB8\fR\.
+Set the number of worker threads to use for \fBterminusdb serve\fR\. Rust request workers use \fBTERMINUSDB_WORKER_POOL_SIZE\fR when it is set, and this variable otherwise\. Default is \fB16\fR for request workers under the Rust backend; the SWI backend and elaboration workers default to the number of CPUs\. Use at least 2 request workers: with fewer the Rust request worker pool logs a warning, because one request that does not wait for another server then stops every other request\.
+.TP
+\fBTERMINUSDB_WORKER_POOL_SIZE\fR
+Set the number of request workers under the Rust backend\. Overrides \fBTERMINUSDB_SERVER_WORKERS\fR\. Default is \fB16\fR\.
 .TP
 \fBTERMINUSDB_SERVER_MAX_TRANSACTION_RETRIES\fR
 Set the transaction retry count\. Default is \fB3\fR\.
