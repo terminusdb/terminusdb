@@ -38,6 +38,7 @@
                                  read_file_to_string/3]).
 :- use_module(library(pcre)).
 :- use_module(core(util/test_utils)).
+:- use_module(core(util/sent_text), []).
 :- use_module(core(api)).
 :- use_module(core(api/api_document),
               [before_read/4,
@@ -2176,6 +2177,7 @@ run_stdio(Auth) :-
         halt(0)
     ;   true),
     init_indexer,
+    set_stream(user_input, encoding(octet)),
     set_stream(user_output, buffer(line)),
     stdio_loop(Auth).
 
@@ -2203,14 +2205,13 @@ stdio_loop(Auth) :-
     read_line_to_string(user_input, Line),
     (   Line == end_of_file
     ->  true
-    ;   (   catch((atom_string(Atom, Line),
-                   atom_json_dict(Atom, Request, [])),
-                  _, fail)
+    ;   stdio_line_request(Line, Result),
+        (   Result = request(Request)
         ->  open_descriptor(system_descriptor{}, System_DB),
             dispatch(Auth, System_DB, Request, stdio, Response)
-        ;   error_response(null, -32700,
-                           'Parse error: line is not valid JSON',
-                           'Send one JSON-RPC 2.0 request per line',
+        ;   Result = refused(Message),
+            error_response(null, -32700, Message,
+                           'Send one JSON-RPC 2.0 request per line, as UTF-8',
                            Response)),
         (   Response = none
         ->  true
@@ -2232,6 +2233,22 @@ stdio_loop(Auth) :-
             flush_output(user_output)),
         stdio_loop(Auth)).
 
+%% stdio_line_request(+Octets, -Result) is det.
+%
+%  Result is request(Dict) or refused(Message).
+stdio_line_request(Octets, Result) :-
+    catch((   sent_text:sent_octets_text(request_body, Octets, Text),
+              atom_string(Atom, Text),
+              atom_json_dict(Atom, Request, [])
+          ->  Result = request(Request)
+          ;   Result = refused('Parse error: line is not valid JSON')
+          ),
+          Error,
+          (   Error = error(sent_text_not_utf8(_, _), _)
+          ->  Result = refused('Parse error: line is not UTF-8')
+          ;   Result = refused('Parse error: line is not valid JSON')
+          )).
+
 %% sample_plugin_tool(+Auth, +System_DB, +Args, -Result) is det.
 %
 %  Outside the test block on purpose: plunit renames predicates defined
@@ -2249,6 +2266,18 @@ sample_plugin_tool(_Auth, _System_DB, Args,
 superuser(Auth) :- super_user_authority(Auth).
 
 req(Method, Params, Id, _{jsonrpc:"2.0", id:Id, method:Method, params:Params}).
+
+test(stdio_line_is_read_as_utf8) :-
+    stdio_line_request("{\"method\":\"Br\u00C3\u00B6d\"}", request(Request)),
+    Request.method == "Br\u00F6d".
+
+test(stdio_line_that_is_not_utf8_is_refused) :-
+    stdio_line_request("{\"method\":\"Br\u00F6d\"}", Result),
+    Result == refused('Parse error: line is not UTF-8').
+
+test(stdio_line_that_is_not_json_is_refused) :-
+    stdio_line_request("{", Result),
+    Result == refused('Parse error: line is not valid JSON').
 
 test(initialize_returns_server_info) :-
     superuser(Auth),

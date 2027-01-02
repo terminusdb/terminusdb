@@ -21,6 +21,12 @@
 
 :- use_module(core(query)).
 
+sent_text_source(file(Name), Description, _{'api:file_name' : Name}) :-
+    format(string(Description), "The file ~q", [Name]).
+sent_text_source(form_part(Name), Description, _{'api:form_part' : Name}) :-
+    format(string(Description), "The form part ~q", [Name]).
+sent_text_source(request_body, "The request body", _{}).
+
 /**
  * api_error_jsonld(+API,+Error,-JSON) is det.
  *
@@ -102,6 +108,10 @@ api_global_error_jsonld(error(missing_file(File_Name), _), Type, JSON) :-
                               'api:file_name' : File_Name },
              'api:message' : Msg
             }.
+api_global_error_jsonld(error(sent_text_not_utf8(Source, Line), _), Type, JSON) :-
+    error_type(Type, Type_Displayed),
+    generic_exception_jsonld(sent_text_not_utf8(Source, Line), Generic),
+    put_dict('@type', Generic, Type_Displayed, JSON).
 api_global_error_jsonld(error(existence_error(source_sink, File_Name), _), Type, JSON) :-
     error_type(Type, Type_Displayed),
     format(string(Msg), "File not found: ~s", [File_Name]),
@@ -3489,6 +3499,14 @@ generic_exception_jsonld(could_not_create_filled_class_frame(Instance),JSON) :-
     JSON = _{ 'api:message' : MSG,
               'api:status' : 'api:failure',
               'system:instance' : Instance}.
+generic_exception_jsonld(sent_text_not_utf8(Source, Line), JSON) :-
+    sent_text_source(Source, Description, Properties),
+    format(string(Msg), "~s is not UTF-8: line ~d has bytes that are not text. Send it as UTF-8.", [Description, Line]),
+    put_dict(Properties, _{'@type' : 'api:NotUtf8', 'api:line' : Line}, Error),
+    JSON = _{'@type' : 'api:ErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : Error,
+             'api:message' : Msg}.
 generic_exception_jsonld(malformed_json_payload(JSON_String),JSON) :-
     format(atom(MSG), 'Submitted object was not valid JSON', []),
     JSON = _{'api:status' : 'api:failure',

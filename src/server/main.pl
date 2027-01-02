@@ -1,4 +1,4 @@
-:- module(server, [terminus_server/2]).
+:- module(server, [terminus_server/2, print_warnings_and_halt_errors/0]).
 
 :- multifile enterprise_product_name/1.
 
@@ -125,7 +125,19 @@ configure_http_body_limit :-
     ->  set_setting(http:max_request_size, MaxBodySize)
     ;   true).
 
+%% print_warnings_and_halt_errors is det.
+%
+%  The saved program keeps the message flags of its build. A warning is
+%  only printed. A managed request error is logged at its boundary; an
+%  error printed outside that boundary is not trusted and halts. A thread
+%  copies the flags when it starts, so this must run on the main thread
+%  before any worker starts.
+print_warnings_and_halt_errors :-
+    set_prolog_flag(on_error, halt),
+    set_prolog_flag(on_warning, print).
+
 terminus_server(Argv,Wait) :-
+    print_warnings_and_halt_errors,
     server_port(Port),
     listen_address(ListenAddress),
     worker_amount(Workers),
@@ -404,6 +416,32 @@ test(http_body_limit_follows_max_body_size, []) :-
     ;   true).
 
 :- end_tests(server_backend_selection).
+
+:- begin_tests(messages_while_serving).
+
+message_flags(Error, Warning) :-
+    current_prolog_flag(on_error, Error),
+    current_prolog_flag(on_warning, Warning).
+
+restore_message_flags(Error, Warning) :-
+    set_prolog_flag(on_error, Error),
+    set_prolog_flag(on_warning, Warning).
+
+message_flags_of_the_build(Error, Warning) :-
+    message_flags(Error, Warning),
+    restore_message_flags(halt, halt).
+
+test(a_worker_inherits_the_message_flags,
+     [setup(message_flags_of_the_build(Error, Warning)),
+      cleanup(restore_message_flags(Error, Warning)),
+      Status == exited(halt-print)]) :-
+    print_warnings_and_halt_errors,
+    thread_create((message_flags(On_Error, On_Warning),
+                   thread_exit(On_Error-On_Warning)),
+                  Worker),
+    thread_join(Worker, Status).
+
+:- end_tests(messages_while_serving).
 
 :- begin_tests(answer_without_delay).
 :- use_module(library(http/thread_httpd), [http_server/2, http_stop_server/2]).
