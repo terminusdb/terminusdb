@@ -517,6 +517,14 @@ api_global_error_jsonld(error(documents_not_found(Ids), _), Type, JSON) :-
                               'api:document_ids' : Ids },
              'api:message' : Msg
             }.
+api_global_error_jsonld(error(no_remote_authorization, _), Type, JSON) :-
+    error_type(Type, Type_Displayed),
+    Msg = "No remote authorization supplied: the request has no Authorization-Remote header",
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : 'api:failure',
+             'api:error' : _{ '@type' : 'api:AuthorizationError'},
+             'api:message' : Msg
+            }.
 api_global_error_jsonld(error(not_a_valid_commit_or_branch(Ref),_), Type, JSON) :-
     error_type(Type, Type_Displayed),
     format(string(Msg), "The specified commit or branch ~q is not valid.", [Ref]),
@@ -1092,13 +1100,6 @@ api_error_jsonld_(woql,error(query_has_no_viable_mode,_), JSON) :-
              'api:error' : _{ '@type' : 'api:NoViableMode' },
              'api:message' : Msg
             }.
-api_error_jsonld_(clone,error(no_remote_authorization,_),JSON) :-
-    format(string(Msg), "No remote authorization supplied", []),
-    JSON = _{'@type' : 'api:CloneErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:AuthorizationError'},
-             'api:message' : Msg
-            }.
 api_error_jsonld_(clone,error(database_already_exists(Organization_Name, Database_Name),_), JSON) :-
     JSON = _{'@type' : 'api:CloneErrorResponse',
              'api:status' : 'api:failure',
@@ -1112,13 +1113,6 @@ api_error_jsonld_(clone,error(database_in_inconsistent_state,_), JSON) :-
              'api:status' : 'api:failure',
              'api:error' : _{'@type' : 'api:DatabaseInInconsistentState'},
              'api:message' : 'Database is in an inconsistent state. Partial creation has taken pla.e, but server could not finalize the database.'
-            }.
-api_error_jsonld_(fetch,error(no_remote_authorization,_),JSON) :-
-    format(string(Msg), "No remote authorization supplied", []),
-    JSON = _{'@type' : 'api:FetchErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:AuthorizationError'},
-             'api:message' : Msg
             }.
 api_error_jsonld_(fetch,error(unresolvable_collection(Descriptor),_), JSON) :-
     resolve_absolute_string_descriptor(Path, Descriptor),

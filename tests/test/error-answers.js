@@ -245,4 +245,57 @@ describe('error-answers', function () {
       expect(body['api:message']).to.include(none)
     })
   })
+
+  describe('request bodies', function () {
+    for (const route of ['fetch', 'pull']) {
+      it(`${route} treats a missing Authorization-Remote header as anonymous`, async function () {
+        const remote = `origin-${route}`
+        await answer(agent.post(`/api/remote/${path}`).send({ remote_name: remote, remote_location: `${agent.baseUrl}/${path}` }), 200)
+        const target = route === 'fetch' ? `${path}/${remote}/_commits` : path
+        const body = await refused(
+          agent.post(`/api/${route}/${target}`).send({ remote, remote_branch: 'main' }), 400, 'api:RemoteConnectionFailure')
+        expect(body['api:message']).to.include('Remote authentication failed')
+      })
+    }
+
+    it('push treats a missing Authorization-Remote header as anonymous', async function () {
+      const clone = `${agent.orgName}/${util.randomString()}`
+      await answer(agent.post(`/api/clone/${clone}`)
+        .set('Authorization-Remote', 'Basic ' + Buffer.from(`${agent.user}:${agent.password}`).toString('base64'))
+        .send({ comment: '', label: 'clone', remote_url: `${agent.baseUrl}/${path}` }), 200)
+      await agent.post(`/api/document/${clone}?${commitQuery}`).send({ name: 'zoe' })
+      const body = await refused(
+        agent.post(`/api/push/${clone}`).send({ remote: 'origin', remote_branch: 'main' }), 400, 'api:RemoteConnectionFailure')
+      await agent.delete(`/api/db/${clone}`)
+      expect(body['api:message']).to.include('Remote authentication failed')
+    })
+
+    const routes = {
+      patch: ['before', 'patch'],
+      'patch/{path}': ['patch'],
+      'reset/{path}': ['commit_descriptor'],
+      'squash/{path}': ['commit_info'],
+      'clone/{new}': ['comment', 'label', 'remote_url'],
+      'pull/{path}': ['remote', 'remote_branch'],
+      'push/{path}': ['remote', 'remote_branch'],
+      'remote/{path}': ['remote_name', 'remote_location'],
+    }
+
+    for (const [route, members] of Object.entries(routes)) {
+      it(`${route} names the missing members`, async function () {
+        const url = '/api/' + route.replace('{path}', path).replace('{new}', `admin/${util.randomString()}`)
+        for (const send of ['{}', '[]', '{"other":1.5}']) {
+          const request = agent.post(url).set('Authorization-Remote', 'Basic YTpi').type('json').send(send)
+          const body = await refused(request, 400, 'api:RequiredFieldsMissing')
+          expect(body['api:error']['api:expected']).to.include.members(members)
+        }
+      })
+    }
+
+    it('a branch request without a body creates no branch', async function () {
+      await refused(agent.post(`/api/branch/${path}/local/branch/empty`), 400, 'api:RequiredFieldsMissing')
+      await refused(agent.post(`/api/triples/${path}/local/branch/empty/instance`).send({ commit_info: commitInfo, turtle }),
+        400, 'api:UnresolvableAbsoluteDescriptor')
+    })
+  })
 })

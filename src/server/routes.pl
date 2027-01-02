@@ -1050,12 +1050,12 @@ woql_handler_helper(Request, System_DB, Auth, Path_Option) :-
 
 clone_handler(post, Organization, DB, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (get_payload(Database_Document,Request),
-         _{ comment : Comment,
-            label : Label,
-            remote_url: Source} :< Database_Document),
-        error(bad_api_document(Database_Document,[comment,label,remote_url]),_)),
+    required_members(Request,
+                     _{ comment : Comment,
+                        label : Label,
+                        remote_url: Source},
+                     [comment,label,remote_url],
+                     Database_Document),
 
     (   _{ public : Public } :< Database_Document
     ->  true
@@ -1204,7 +1204,7 @@ fetch_handler(post,Path,Request, System_DB, Auth) :-
         Request,
         (   do_or_die(
                 request_remote_authorization(Request, Authorization),
-                error(no_remote_authorization_for_fetch,_)),
+                error(no_remote_authorization, _)),
 
             remote_fetch(System_DB, Auth, Path, authorized_fetch(Authorization),
                          New_Head_Layer_Id, Head_Has_Updated),
@@ -1711,17 +1711,12 @@ test(pack_nothing, [
 unpack_handler(post, Path, Request, System_DB, Auth) :-
 
     % This really should use API versioning
-    do_or_die(
-        (   get_payload(Document, Request),
-            (   (   is_dict(Document),
-                    _{ resource_uri : Resource_Uri } :< Document,
-                    Resource_Or_Payload = resource(Resource_Uri)
-                )
-            ->  true
-            ;   Resource_Or_Payload = payload(Document)
-            )
-        ),
-        error(bad_api_document(Document,[resource_uri]),_)),
+    (   get_payload(Document, Request),
+        \+ is_dict(Document)
+    ->  Resource_Or_Payload = payload(Document)
+    ;   required_members(Request, _{ resource_uri : Resource_Uri }, [resource_uri], _),
+        Resource_Or_Payload = resource(Resource_Uri)
+    ),
 
     api_report_errors(
         unpack,
@@ -1775,11 +1770,11 @@ tus_auth_wrapper(Goal,Request) :-
                  methods([options,post])]).
 
 push_handler(post,Path,Request, System_DB, Auth) :-
-    do_or_die(
-        (  get_payload(Document, Request),
-           _{ remote : Remote_Name,
-              remote_branch : Remote_Branch } :< Document),
-        error(bad_api_document(Document,[remote,remote_branch]),_)),
+    required_members(Request,
+                     _{ remote : Remote_Name,
+                        remote_branch : Remote_Branch },
+                     [remote,remote_branch],
+                     Document),
 
     (   get_dict(push_prefixes, Document, true)
     ->  Push_Prefixes = true
@@ -1793,7 +1788,7 @@ push_handler(post,Path,Request, System_DB, Auth) :-
                  {Request}/[Remote_Url,Payload]>>(
                      do_or_die(
                          request_remote_authorization(Request, Authorization),
-                         error(no_remote_authorization)
+                         error(no_remote_authorization, _)
                      ),
                      authorized_push(Authorization, Remote_Url, Payload)
                  ),
@@ -2110,21 +2105,20 @@ test(push_nonempty_to_earlier_nonempty_advances_remote_head,
 pull_handler(post,Path,Request, System_DB, Local_Auth) :-
     % Could we not just ask for the default remote?
     % Could we not just ask for the default remote?
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote : Remote_Name,
-               remote_branch : Remote_Branch_Name
-             } :< Document),
-        error(bad_api_document(Document, [remote, remote_branch]),_)),
-
-    do_or_die(
-        request_remote_authorization(Request, Remote_Auth),
-        error(no_remote_authorization)),
+    required_members(Request,
+                     _{ remote : Remote_Name,
+                        remote_branch : Remote_Branch_Name },
+                     [remote, remote_branch],
+                     _Document),
 
     api_report_errors(
         pull,
         Request,
-        (   pull(System_DB, Local_Auth, Path, Remote_Name, Remote_Branch_Name,
+        (   do_or_die(
+                request_remote_authorization(Request, Remote_Auth),
+                error(no_remote_authorization, _)),
+
+            pull(System_DB, Local_Auth, Path, Remote_Name, Remote_Branch_Name,
                  authorized_fetch(Remote_Auth),
                  Result),
             JSON_Base = _{'@type' : 'api:PullResponse',
@@ -2443,9 +2437,11 @@ test(pull_from_something_to_something_equal_other_branch,
                  methods([options,post,delete])]).
 
 branch_handler(post, Path, Request, System_DB, Auth) :-
+    % A request without a body is refused, it does not ask for an empty branch.
     do_or_die(
-        get_payload(Document, Request),
-        error(bad_api_document(Document, []),_)),
+        get_payload(_, Request),
+        error(bad_api_document(json{}, []),_)),
+    required_members(Request, _{}, [], Document),
 
     (   get_dict(origin, Document, Origin_Path)
     ->  Origin_Option = branch(Origin_Path)
@@ -2733,10 +2729,7 @@ organization_handler(delete, Name, Request, System_DB, Auth) :-
  */
 squash_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ commit_info : Commit_Info0 } :< Document),
-        error(bad_api_document(Document, [commit_info]), _)),
+    required_members(Request, _{ commit_info : Commit_Info0 }, [commit_info], _Document),
     maybe_inject_auth_user(Auth, Commit_Info0, Commit_Info),
     api_report_errors(
         squash,
@@ -2766,10 +2759,7 @@ squash_handler(post, Path, Request, System_DB, Auth) :-
  */
 reset_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ commit_descriptor : Ref } :< Document),
-        error(bad_api_document(Document, [commit_descriptor]), _)),
+    required_members(Request, _{ commit_descriptor : Ref }, [commit_descriptor], _Document),
 
     api_report_errors(
         reset,
@@ -2838,12 +2828,11 @@ test(optimize_system, [
 
 remote_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote_name : Remote_Name,
-               remote_location : URL
-             } :< Document),
-        error(bad_api_document(Document, [remote_name, remote_location]), _)),
+    required_members(Request,
+                     _{ remote_name : Remote_Name,
+                        remote_location : URL },
+                     [remote_name, remote_location],
+                     _Document),
 
     api_report_errors(
         remote,
@@ -2869,12 +2858,11 @@ remote_handler(delete, Path, Request, System_DB, Auth) :-
             cors_reply_json(Request, _{'@type' : 'api:RemoteResponse',
                                        'api:status' : "api:success"}))).
 remote_handler(put, Path, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote_name : Remote_Name,
-               remote_location : URL
-             } :< Document),
-        error(bad_api_document(Document, [remote_name]), _)),
+    required_members(Request,
+                     _{ remote_name : Remote_Name,
+                        remote_location : URL },
+                     [remote_name, remote_location],
+                     _Document),
 
     api_report_errors(
         remote,
@@ -2923,12 +2911,11 @@ remote_handler(get, Path, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 patch_handler(post, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ before : Before,
-               patch : Patch
-             } :< Document),
-        error(bad_api_document(Document, [before, patch]), _)),
+    required_members(Request,
+                     _{ before : Before,
+                        patch : Patch },
+                     [before, patch],
+                     Document),
 
     % We should take options about final state here.
     api_report_errors(
@@ -2949,10 +2936,7 @@ patch_handler(post, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 patch_handler(post, Path, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(JSON, Request),
-            _{ patch : Patch } :< JSON),
-        error(bad_api_document(JSON, [patch]), _)),
+    required_members(Request, _{ patch : Patch }, [patch], JSON),
     % We should take options about final state here.
     api_report_errors(
         patch,
@@ -4934,6 +4918,25 @@ get_payload(Payload,Request) :-
     memberchk(name(payload), Meta),
     form_part_text(Meta, Value, Text),
     read_json_dict(Text, Payload).
+
+/*
+ * required_members(+Request, ?Members, +Names, -Document) is det.
+ *
+ * Unify Members with the body of the request. The error shows the body, so the
+ * body is read apart from the test: do_or_die/2 undoes the bindings of a goal
+ * that fails. The body of a request without one is an empty object.
+ */
+required_members(Request, Members, Names, Document) :-
+    (   get_payload(Payload, Request),
+        Payload \== eof
+    ->  Document = Payload
+    ;   Document = json{}),
+    (   is_dict(Document),
+        Members :< Document
+    ->  true
+    ;   strip_wire_hints(Document, Shown),
+        throw(error(bad_api_document(Shown, Names), _))
+    ).
 
 /*
  * request_remote_authorization(Request, Authorization) is det.
