@@ -44,8 +44,7 @@
     "start-server-and-test": "^2.0.3"
   },
   "overrides": {
-    "serialize-javascript": "^7.1.4",
-    "minimatch": "^11.0.2",
-    "glob": "^14.0.7"
+    "glob": "^15.0.21",
+    "minimatch": "^11.0.33"
   }
 }

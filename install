@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+fail() {
+    echo "install: $*" >&2
+    exit 1
+}
+
+[ "$(uname -s)" = "Linux" ] || fail "only Linux is supported; use Docker or Snap on other platforms"
+
+case "$(uname -m)" in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *) fail "unsupported architecture: $(uname -m)" ;;
+esac
+
+version=${TERMINUSDB_VERSION:-latest}
+case "$version" in
+    latest) download_base="https://github.com/terminusdb/terminusdb/releases/latest/download" ;;
+    *[!A-Za-z0-9._-]*) fail "invalid TERMINUSDB_VERSION: $version" ;;
+    *)
+        case "$version" in v*) tag=$version ;; *) tag="v$version" ;; esac
+        download_base="https://github.com/terminusdb/terminusdb/releases/download/$tag"
+        ;;
+esac
+
+asset="terminusdb-linux-$arch"
+target_dir=${TERMINUSDB_INSTALL_DIR:-.}
+target="$target_dir/terminusdb"
+tmp="$target.tmp.$$"
+checksum_tmp="$tmp.sha256"
+trap 'rm -f "$tmp" "$checksum_tmp"' EXIT HUP INT TERM
+
+download() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$1" "$2"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$1" "$2"
+    else
+        fail "curl or wget is required"
+    fi
+}
+
+mkdir -p "$target_dir"
+echo "Installing TerminusDB ($version, linux/$arch) to $target"
+download "$tmp" "$download_base/$asset"
+download "$checksum_tmp" "$download_base/$asset.sha256"
+
+expected=$(awk '{print $1}' "$checksum_tmp")
+actual=$(sha256sum "$tmp" | awk '{print $1}')
+[ "$expected" = "$actual" ] || fail "checksum mismatch for $asset"
+
+chmod 755 "$tmp"
+mv -f "$tmp" "$target"
+rm -f "$checksum_tmp"
+
+if [ "${TERMINUSDB_INIT:-true}" != "false" ] && [ "$target_dir" = "." ] && [ ! -f ./storage/db/STORAGE_VERSION ]; then
+    "$target" store init
+fi
+
+cat <<MSG
+TerminusDB installed. Try:
+  $target clone https://data.terminusdb.org/public/star-wars
+MSG

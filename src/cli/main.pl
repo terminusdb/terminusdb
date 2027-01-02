@@ -31,6 +31,7 @@
 % so per-invocation startup stays cheap (hook entry points degrade cleanly —
 % invoked via findall/forall, with shipping defaults in core modules).
 :- use_module(core(plugins), [load_plugins/0]).
+:- use_module(cli(banner), [print_banner/0, print_banner/2]).
 % The mcp entry point lives in the builtin plugin (loaded by load_plugins).
 % Declaring it multifile here keeps qsave's undefined-predicate check from
 % flagging the qualified call, without pulling the plugin into the state.
@@ -66,8 +67,18 @@ store_free_invocation(Argv) :-
         member(Help_Flag, Argv)
     ).
 
+%% normalize_argv(+Argv0, -Argv) is det.
+%
+%  Shortcuts expanded before any dispatch or store logic inspects the
+%  arguments: -v is --version, and bare init is store init, so a new
+%  user can type the obvious thing.
+normalize_argv(['-v'|Rest], ['--version'|Rest]) :- !.
+normalize_argv([init|Rest], [store,init|Rest]) :- !.
+normalize_argv(Argv, Argv).
+
 cli_toplevel :-
-    current_prolog_flag(argv, Argv),
+    current_prolog_flag(argv, Argv0),
+    normalize_argv(Argv0, Argv),
     % One-shot commands exit right after running — SWI's background
     % atom-GC daemon buys nothing and can still be collecting at halt,
     % producing "threads wouldn't die: [gc]" on stderr. Serve and mcp
@@ -80,13 +91,17 @@ cli_toplevel :-
     % serve's --port/--store envs must land before update_system_graphs
     % opens (and tables) db_path.
     apply_serve_env_defaults(Argv),
+    initialise_signals(Argv),
     (   store_free_invocation(Argv)
     ->  true
     ;   catch_with_backtrace(
             update_system_graphs,
             Store_Upgrade_Error,
-            (   format(user_error, '~N[ERROR] Store upgrade failed:~n', []),
-                report_unexpected_error(Store_Upgrade_Error),
+            (   (   Store_Upgrade_Error = error(configuration_error(Message), _)
+                ->  format(user_error, '~N[ERROR] ~s~n', [Message])
+                ;   format(user_error, '~N[ERROR] Store upgrade failed:~n', []),
+                    report_unexpected_error(Store_Upgrade_Error)
+                ),
                 halt(1)))
     ),
     % Better error handling here...
@@ -102,6 +117,8 @@ cli_toplevel :-
             ->  halt(0)
             ;   Exception = error(rust_io_error('WriteZero',_),_)
             ->  halt(0)
+            ;   Exception = error(signal(int, _), _)
+            ->  halt(130)
             ;   Exception = error(Error,context(prolog_stack(Stack),_)),
                 print_prolog_backtrace(user_error, Stack)
             ->  format(user_error, "~NError: ~q~n~n", [Error]),
@@ -287,7 +304,7 @@ opt_spec(push,'terminusdb push DB_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -313,7 +330,7 @@ opt_spec(clone,'terminusdb clone URI <DB_SPEC>',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -381,7 +398,7 @@ opt_spec(pull,'terminusdb pull BRANCH_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -413,7 +430,7 @@ opt_spec(fetch,'terminusdb fetch DB_SPEC',
            shortflags([u]),
            longflags([user]),
            default('_'),
-           help('the user on the remote')],
+           help('the user on the remote (anonymous if omitted)')],
           [opt(password),
            type(atom),
            shortflags([p]),
@@ -655,7 +672,13 @@ opt_spec(log,'terminusdb log DB_SPEC',
            longflags([verbose]),
            shortflags([v]),
            default(false),
-           help('Give back additional information on commits')]
+           help('Give back additional information on commits')],
+          [opt(diff),
+           type(boolean),
+           longflags([diff]),
+           shortflags([d]),
+           default(false),
+           help('include the document diff of each commit')]
          ]).
 opt_spec(history,'terminusdb history DB_SPEC',
          'Get the history for a given document by id in DB_SPEC.',
@@ -706,7 +729,13 @@ opt_spec(history,'terminusdb history DB_SPEC',
            longflags([verbose]),
            shortflags([v]),
            default(false),
-           help('give back schema update information')]
+           help('give back schema update information')],
+          [opt(diff),
+           type(boolean),
+           longflags([diff]),
+           shortflags([d]),
+           default(false),
+           help('include the document diff of each history entry')]
          ]).
 opt_spec('enrich-history','terminusdb enrich-history DB_SPEC',
          'Enrich legacy commits with document change tracking metadata. Required before using fast=true on the history endpoint.',
@@ -1470,7 +1499,13 @@ opt_spec(store,init,'terminusdb store init OPTIONS',
            longflags([force]),
            shortflags([f]),
            default(false),
-           help('force the creation of a new store even when one already exists')]]).
+           help('force the creation of a new store even when one already exists')],
+          [opt(store),
+           type(atom),
+           shortflags([s]),
+           longflags([store]),
+           meta('DIR'),
+           help('Storage root directory. Overrides TERMINUSDB_STORE and TERMINUSDB_SERVER_DB_PATH (default ~~/.terminusdb). The db lives at <root>/db, vectorlink at <root>/vectorlink.')]]).
 opt_spec(triples,dump,'terminusdb triples dump GRAPH_SPEC',
          'Dump an RDF string.',
          [[opt(help),
@@ -1690,11 +1725,14 @@ run_([Command|_Rest]) :-
     format(current_output, "terminusdb ~s [subcommand]~n~twhere subcommand is one of: ~q~n", [Command, Subcommands]),
     format(current_output, "type: terminusdb ~s [subcommand] --help for more details~n", [Command]).
 run_(['--version'|_]) :-
-    terminusdb_version(TerminusDB_Version),
-    current_prolog_flag(terminusdb_git_hash, Git_Hash),
-    terminus_store_version(TerminusDB_Store_Version),
-    format(user_output, "TerminusDB v~s (~s)~n", [TerminusDB_Version, Git_Hash]),
-    format(user_output, "terminusdb-store v~s~n", [TerminusDB_Store_Version]).
+    print_banner(version, Shown),
+    (   Shown = true
+    ->  true
+    ;   terminusdb_version(TerminusDB_Version),
+        current_prolog_flag(terminusdb_git_hash, Git_Hash),
+        terminus_store_version(TerminusDB_Store_Version),
+        format(user_output, "TerminusDB v~s (~s)~n", [TerminusDB_Version, Git_Hash]),
+        format(user_output, "terminusdb-store v~s~n", [TerminusDB_Store_Version])).
 run_(_) :-
     setof(Command, command(Command), Commands),
     format(current_output, "terminusdb [command]~n~twhere command is one of: ~w~n", [Commands]),
@@ -1714,6 +1752,12 @@ run_(_) :-
 apply_serve_env_defaults([serve|Rest]) :-
     !,
     opt_spec_expanded(serve, _, _, Spec),
+    (   catch(opt_parse(Spec, Rest, Opts, _Positional), _, fail)
+    ->  serve_env_options(Opts)
+    ;   true).
+apply_serve_env_defaults([store,init|Rest]) :-
+    !,
+    opt_spec_expanded(store, init, _, _, Spec),
     (   catch(opt_parse(Spec, Rest, Opts, _Positional), _, fail)
     ->  serve_env_options(Opts)
     ;   true).
@@ -2764,6 +2808,7 @@ run_command(capability,revoke,[User,Scope|Roles],Opts) :-
     ),
     format(current_output, 'Capability successfully revoked~n', []).
 run_command(store,init, _, Opts) :-
+    serve_env_options(Opts),
     (   option(key(Key), Opts)
     ->  true
     ;   format(current_output, "You must supply an administrator key to initialize the database!~n",[]),
@@ -2772,6 +2817,7 @@ run_command(store,init, _, Opts) :-
     api_report_errors(
         store_init,
         initialize_database(Key,Force)),
+    print_banner,
     (   log_format(json)
     ->  format('{"message": "Successfully initialised database.", "severity": "INFO"}~n', [])
     ;   format('Successfully initialised database.~n')).
@@ -2892,18 +2938,20 @@ create_authorization(Opts,Authorization) :-
     option(token(Token), Opts),
     (   var(Token)
     ->  option(user(User), Opts),
-        (   var(User)
-        ->  prompt(_,'Username: '),
-            read_string(user_input, ['\n'], [], _, User)
-        ;   true),
-
         option(password(Password), Opts),
-        (   var(Password)
-        ->  prompt(_,'Password: '),
-            read_string(user_input, ['\n'], [], _, Password)
-        ;   true),
-
-        basic_authorization(User,Password,Authorization)
+        (   var(User),
+            var(Password)
+        ->  Authorization = anonymous
+        ;   (   var(User)
+            ->  prompt(_,'Username: '),
+                read_string(user_input, ['\n'], [], _, User)
+            ;   true),
+            (   var(Password)
+            ->  prompt(_,'Password: '),
+                read_string(user_input, ['\n'], [], _, Password)
+            ;   true),
+            basic_authorization(User,Password,Authorization)
+        )
     ;   token_authorization(Token,Authorization)
     ).
 
@@ -2931,8 +2979,11 @@ api_report_errors(API,Goal) :-
     catch_with_backtrace(
         Goal,
         Error,
-        do_or_die(api_error_cli(API,Error),
-                  Error)
+        (   Error = error(signal(_, _), _)
+        ->  throw(Error)
+        ;   do_or_die(api_error_cli(API,Error),
+                      Error)
+        )
     ).
 
 api_error_cli(API, Error) :-
@@ -2968,14 +3019,27 @@ report_unexpected_error(Error) :-
         print_prolog_backtrace(user_error, Stack)
     ;   true).
 
-initialise_signals :-
+initialise_signals(Argv) :-
     (   current_prolog_flag(unix, true)
     ->  on_signal(hup, _, shutdown_signal),
         on_signal(term, _, shutdown_signal),
-        on_signal(int, _, shutdown_signal)
+        % Serve and mcp unwind gracefully: the thrown signal propagates
+        % through the server loop, which shuts down cleanly. One-shot
+        % commands instead halt directly in the handler — halt cannot be
+        % intercepted by any catch, so Ctrl+C exits 130 no matter which
+        % catch or retry site the signal lands in. Exception propagation
+        % cannot provide this: catches in the call stack — the option-parser
+        % error handler, transaction retry — swallow signals or repackage
+        % them as generic errors.
+        (   Argv = [Cmd|_],
+            memberchk(Cmd, [serve, mcp])
+        ->  on_signal(int, _, throw)
+        ;   on_signal(int, _, interrupt_exit)
+        )
     ;   true).
 
-:- initialise_signals.
+interrupt_exit(_) :-
+    halt(130).
 
 shutdown_signal(_Signal) :-
     thread_send_message(main, stop).

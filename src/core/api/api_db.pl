@@ -264,13 +264,18 @@ test(unresolvable_database_marks_failed,
         _),
     db_create:finalize_db(Db_Uri),
     resolve_absolute_string_descriptor("admin/ghostdb", Descriptor),
-    assertion(catch(open_descriptor(Descriptor, _Transaction),
-                    error(database_unservable("admin", "ghostdb"), _),
-                    true)),
-    assertion(descriptor:db_failed("admin", "ghostdb", _Since)),
-    assertion(catch(open_descriptor(Descriptor, _Transaction2),
-                    error(database_unservable("admin", "ghostdb"), _),
-                    true)).
+    % The load failure is the point of the test; its ERROR/WARNING log
+    % lines are correct production output but noise here. Suppressed at
+    % the log filter because the loader runs in a detached thread.
+    with_log_level('OFF',
+        (   assertion(catch(open_descriptor(Descriptor, _Transaction),
+                            error(database_unservable("admin", "ghostdb"), _),
+                            true)),
+            assertion(descriptor:db_failed("admin", "ghostdb", _Since)),
+            assertion(catch(open_descriptor(Descriptor, _Transaction2),
+                            error(database_unservable("admin", "ghostdb"), _),
+                            true))
+        )).
 
 test(loading_database_answers_retryable_error,
      [setup((setup_temp_store(State),
@@ -354,9 +359,12 @@ test(failed_background_load_survives_erased_output,
     db_create:finalize_db(Db_Uri),
     get_time(Now),
     assertz(descriptor:db_unservable_loading("admin", "ghostdb", Now)),
-    run_with_erased_output(Store,
-                           descriptor:reload_database_graphs("admin", "ghostdb"),
-                           Status),
+    % The failed reload logs ERROR by design — correct production output,
+    % noise in the test stream.
+    with_log_level('OFF',
+        run_with_erased_output(Store,
+                               descriptor:reload_database_graphs("admin", "ghostdb"),
+                               Status)),
     assertion(Status == true),
     assertion(\+ descriptor:db_unservable_loading("admin", "ghostdb", _)),
     assertion(descriptor:db_failed("admin", "ghostdb", _)),

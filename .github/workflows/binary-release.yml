@@ -1,0 +1,38 @@
+name: Binary Release
+
+# Publishes the single-file static binaries as release assets. The binaries
+# come from the same reusable workflow that builds and CLI-tests them on
+# every push/PR, so release assets and CI artifacts are one lineage.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: Build and test static binaries
+    uses: ./.github/workflows/static-binary.yml
+
+  publish:
+    name: Publish release assets
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: terminusdb-linux-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release view "$tag" > /dev/null 2>&1 || gh release create "$tag" --generate-notes
+          gh release upload "$tag" release-assets/* --clobber

@@ -4938,7 +4938,9 @@ get_payload(Payload,Request) :-
  * request_remote_authorization(Request, Authorization) is det.
  */
 request_remote_authorization(Request, Token) :-
-    memberchk(authorization_remote(Token),Request).
+    (   memberchk(authorization_remote(Token),Request)
+    ->  true
+    ;   Token = anonymous).
 
 /*
  * collect_multipart_files(+Parts, -Files) is det.

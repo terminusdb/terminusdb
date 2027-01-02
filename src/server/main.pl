@@ -78,6 +78,7 @@ plugins:readiness_component(dbs).
 % html_write no longer needed after busy_loading simplified to CGI-style 503
 :- use_module(library(aggregate)).
 :- use_module(library(lists), [member/2]).
+:- use_module(cli(banner), [print_banner/0]).
 :- use_module(library(time), [call_with_time_limit/2]).
 :- use_module(library(plunit)).
 :- use_module(library(debug), [assertion/1]).
@@ -170,6 +171,7 @@ terminus_server(Argv,Wait) :-
     % resolves and rethrows the first failure, preserving the old
     % abort-on-init-error semantics for detached init.
     (   format(string(ListenSpec), '~w:~w', [ListenAddress, Port]),
+        print_banner,
         welcome_banner(ListenSpec,Argv),
         run_post_server_startup_hooks(Backend, Port),
         catch(triple_store(_Store), % ensure triple store has been set up by retrieving it once
@@ -303,18 +305,32 @@ busy_loading(_) :-
 print_welcome_banner(Version, ProductName, Argv, Iso, ListenSpec) :-
     log_format(json),
     !,
+    visible_args(Argv, Visible),
     format(user_error, '{"message": "~s ~s listening on ~s",\c
                           "version": "~s", "args": "~w", "timestamp": "~s", "severity": "INFO"}~n',
-          [ProductName, Version, ListenSpec, Version, Argv, Iso]).
+          [ProductName, Version, ListenSpec, Version, Visible, Iso]).
 print_welcome_banner(Version, ProductName, Argv, Iso, ListenSpec) :-
     welcome_banner_lines(Version, ProductName, Argv, Iso, ListenSpec, Lines),
-    forall(member(Line, [''|Lines]), format(user_error, '~s~n', [Line])),
+    forall(member(Line, Lines), format(user_error, '~s~n', [Line])),
     nl(user_error).
+
+% Unset options are unbound variables or false in the parsed argument
+% list; only what is actually set is worth showing.
+visible_args([], []).
+visible_args([Arg|Argv], Visible) :-
+    (   compound(Arg),
+        arg(1, Arg, Value),
+        (   var(Value)
+        ;   Value == false)
+    ->  Visible = Rest
+    ;   Visible = [Arg|Rest]),
+    visible_args(Argv, Rest).
 
 welcome_banner_lines(Version, ProductName, Argv, Iso, ListenSpec,
                      [Line1, Line2, Line3]) :-
     format(string(Line1), '% ~s ~s started ~s', [ProductName, Version, Iso]),
-    format(string(Line2), '% Args: ~w', [Argv]),
+    visible_args(Argv, Visible),
+    format(string(Line2), '% Args: ~w', [Visible]),
     format(string(Line3), '% Listening on ~s', [ListenSpec]).
 
 welcome_banner(ListenSpec,Argv) :-
@@ -417,11 +433,12 @@ test(a_worker_inherits_the_message_flags,
 :- begin_tests(welcome_banner).
 
 test(boring_parseable_lines) :-
-    welcome_banner_lines('12.0.8', "TerminusDB", [serve,memory()],
+    welcome_banner_lines('12.0.8', "TerminusDB",
+                         [serve,help(false),interactive(false),memory(_),port(6480)],
                          "2026-10-16T06:12:11Z", 'localhost:6480', Lines),
     Lines = [Line1, Line2, Line3],
     assertion(Line1 == "% TerminusDB 12.0.8 started 2026-10-16T06:12:11Z"),
-    assertion(Line2 == "% Args: [serve,memory()]"),
+    assertion(Line2 == "% Args: [serve,port(6480)]"),
     assertion(Line3 == "% Listening on localhost:6480").
 
 test(listening_line_shows_bind_address) :-

@@ -242,11 +242,13 @@ authorized_push(Authorization, Remote_URL, Payload) :-
 
 push_payload(Authorization, Remote_URL, Payload) :-
     terminusdb_version(Version),
+    authorization_options(Authorization,
+                          [request_header('TerminusDB-Version'=Version)],
+                          Auth_Options),
     catch(
         (   % Try TUS protocol (we could check resulting options too for create etc...)
             remote_tus_url(Remote_URL, TUS_URL),
-            tus_options(TUS_URL, _TUS_Options, [request_header('Authorization'=Authorization),
-                                                request_header('TerminusDB-Version'=Version)]),
+            tus_options(TUS_URL, _TUS_Options, Auth_Options),
             Using_TUS = true,
 
             % We use a random string as a file extension, because
@@ -260,8 +262,7 @@ push_payload(Authorization, Remote_URL, Payload) :-
                 close(Stream)
             ),
 
-            tus_upload(Tmp_File, TUS_URL, Resource_URL, [request_header('Authorization'=Authorization),
-                                                         request_header('TerminusDB-Version'=Version)]),
+            tus_upload(Tmp_File, TUS_URL, Resource_URL, Auth_Options),
             Data = json(_{resource_uri : Resource_URL})
         ),
         error(Err, _),
@@ -278,12 +279,10 @@ push_payload(Authorization, Remote_URL, Payload) :-
     catch(http_post(Unpack_URL,
                     Data,
                     Result,
-                    [request_header('Authorization'=Authorization),
-                     request_header('TerminusDB-Version'=Version),
-                     json_object(dict),
+                    [json_object(dict),
                      timeout(infinite),
                      status_code(Status_Code)
-                    ]),
+                     |Auth_Options]),
           E,
           throw(error(http_open_error(E),_))),
 
@@ -291,8 +290,7 @@ push_payload(Authorization, Remote_URL, Payload) :-
     ->  (   Using_TUS = true
         ->  tus_delete(Resource_URL, [tus_extension([termination])],
                        % assume extension to avoid pointless pre-flight
-                       [request_header('Authorization'=Authorization),
-                        request_header('TerminusDB-Version'=Version)])
+                       Auth_Options)
         ;   true)
     ;   throw(error(remote_connection_failure(Status_Code, Result), _))
     ).

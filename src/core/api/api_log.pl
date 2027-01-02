@@ -5,6 +5,8 @@
 :- use_module(core(account)).
 :- use_module(core(query)).
 :- use_module(core(transaction)).
+:- use_module(core(document/history), [changed_document_id/2]).
+:- use_module(api_patch, [api_diff_all_documents/7]).
 
 :- use_module(library(lists)).
 :- use_module(library(json)).
@@ -109,6 +111,45 @@ maybe_add_change_counts(Repository_Descriptor, Commit_Doc0, Commit_Doc, Options)
     ;   Commit_Doc0 = Commit_Doc
     ).
 
+%% commit_diffs(+System_DB, +Auth, +Path, +Repository_Descriptor, +Commit_Id, -Diffs) is det.
+%
+%  Document diffs of one commit against its parent, computed through the
+%  standard diff machinery in the same shape the diff endpoint produces.
+%  The initial commit has no parent version to diff against, so every
+%  changed document is an insert.
+commit_diffs(System_DB, Auth, Path, Repository_Descriptor, Commit_Id, Diffs) :-
+    open_descriptor(Repository_Descriptor, Repo),
+    commit_id_uri(Repo, Commit_Id, Commit_Uri),
+    (   commit_uri_to_parent_uri(Repo, Commit_Uri, Parent_Uri),
+        commit_id_uri(Repo, Parent_Commit_Id, Parent_Uri)
+    ->  api_diff_all_documents(System_DB, Auth, Path, Parent_Commit_Id, Commit_Id, Diffs,
+                               [start(0), count(inf),
+                                keep(json{'@id': true, '_id': true}),
+                                copy_value(false),
+                                unfold(true)])
+    ;   resolve_relative_descriptor(Repository_Descriptor,
+                                    ["commit", Commit_Id],
+                                    Commit_Descriptor),
+        open_descriptor(Commit_Descriptor, After_Transaction),
+        Doc_Options = options{compress_ids: true, unfold: true, keep_json_type: true},
+        findall(json{'@op': "Insert", '@insert': After_Doc},
+                (   changed_document_id(After_Transaction, Doc_Id),
+                    get_document(After_Transaction, Doc_Id, After_Doc, Doc_Options)),
+                Diffs)
+    ).
+
+%% maybe_add_diffs(+System_DB, +Auth, +Path, +Repository_Descriptor, +Commit_Doc0, -Commit_Doc, +Options) is det.
+%
+%  When the diff option is true, enriches the commit document with a diff
+%  key holding the document diffs against the parent commit.
+maybe_add_diffs(System_DB, Auth, Path, Repository_Descriptor, Commit_Doc0, Commit_Doc, Options) :-
+    (   option(diff(true), Options)
+    ->  get_dict(identifier, Commit_Doc0, Commit_Id),
+        commit_diffs(System_DB, Auth, Path, Repository_Descriptor, Commit_Id, Diffs),
+        put_dict(diff, Commit_Doc0, Diffs, Commit_Doc)
+    ;   Commit_Doc0 = Commit_Doc
+    ).
+
 descriptor_type_has_history(branch_descriptor).
 descriptor_type_has_history(commit_descriptor).
 
@@ -177,7 +218,8 @@ api_log(System_DB, Auth, Path, Log, Options) :-
                     put_dict(migration, Commit_Doc0, Migration, Commit_Doc1)
                 ;   Commit_Doc0 = Commit_Doc1
                 ),
-                maybe_add_change_counts(Repository_Descriptor, Commit_Doc1, Commit_Doc, Options)
+                maybe_add_change_counts(Repository_Descriptor, Commit_Doc1, Commit_Doc2, Options),
+                maybe_add_diffs(System_DB, Auth, Path, Repository_Descriptor, Commit_Doc2, Commit_Doc, Options)
             ),
             Rev_Log),
     (   End_TS = none
@@ -346,6 +388,12 @@ format_log(Stream, Log, Options) :-
                 get_dict(migration, Commit_Doc, Migration)
             ->  format(Stream,'Migration:~n', []),
                 json_write_dict(Stream, Migration, [step(4), width(80)]),
+                format(Stream,'~n', [])
+            ;   true
+            ),
+            (   get_dict(diff, Commit_Doc, Diff)
+            ->  format(Stream,'Diff:~n', []),
+                json_write_dict(Stream, Diff, [step(4), width(80)]),
                 format(Stream,'~n', [])
             ;   true
             ),

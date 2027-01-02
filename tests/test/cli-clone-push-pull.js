@@ -1,6 +1,7 @@
 const fs = require('fs/promises')
 const path = require('path')
 const exec = require('util').promisify(require('child_process').exec)
+const { spawn } = require('child_process')
 const process = require('process')
 const { expect } = require('chai')
 const { Agent, db, document, util } = require('../lib')
@@ -25,6 +26,78 @@ describe('cli-clone-push-pull', function () {
     await fs.rm(dbPath, { recursive: true, force: true })
   })
 
+  it('clones a public remote database anonymously', async function () {
+    this.timeout(200000)
+    const agent = new Agent().auth()
+    const dbSpec = agent.orgName + '/' + agent.dbName
+    const url = agent.baseUrl + '/' + dbSpec
+
+    const prefixes = {
+      '@base': 'http://example.test/data/',
+      '@schema': 'http://example.test/schema#',
+    }
+    await db.create(agent, { public: true, prefixes })
+    const schema = { '@type': 'Class', '@id': 'Person', name: 'xsd:string' }
+    await document.insert(agent, { schema })
+    await document.insert(agent, { instance: { '@type': 'Person', name: 'bar' } })
+
+    const r = await execEnv(`${util.terminusdbScript()} clone ${url} < /dev/null`)
+    expect(r.stdout).to.match(/^Cloning the remote 'origin'/)
+    expect(r.stdout).to.match(new RegExp(`Database created: ${dbSpec}`))
+
+    const docs = await execEnv(`${util.terminusdbScript()} doc get ${dbSpec} --query '{"@type":"@schema:Person"}'`)
+    expect(docs.stdout).to.include('"name":"bar"')
+
+    await execEnv(`${util.terminusdbScript()} db delete ${dbSpec}`)
+    await db.delete(agent)
+  })
+
+  it('exits on interrupt while prompting for a password', async function () {
+    this.timeout(10000)
+    const child = spawn(util.terminusdbScript(), [
+      'clone',
+      '--user=someuser',
+      'http://localhost:65535/' + util.randomString(),
+    ], { env: envs })
+
+    let stderr = ''
+    let interrupt
+    // The prompt itself is invisible — SWI suppresses it when stdin is
+    // not a tty — so the only observable is the message preceding the
+    // clone. Between them sits variable work (local database creation,
+    // fetch setup), which is why a tight delay races on loaded runners:
+    // the signal must land inside the blocking password read, or the
+    // process reaches the prompt afterwards and blocks forever. 800ms
+    // makes the window theoretical rather than real.
+    // stdout must be consumed so the pipe cannot fill and block the child
+    child.stdout.on('data', (data) => {
+      if (!interrupt && data.toString().includes('Cloning the remote')) {
+        interrupt = setTimeout(() => child.kill('SIGINT'), 800)
+      }
+    })
+    child.stderr.on('data', (data) => { stderr += data })
+
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        child.kill('SIGKILL')
+        reject(new Error('clone did not exit after SIGINT'))
+      }, 8000)
+
+      child.on('error', reject)
+      child.on('close', (code) => {
+        clearTimeout(interrupt)
+        clearTimeout(timeout)
+        try {
+          expect(code).to.equal(130)
+          expect(stderr).to.not.include('Action (h for help)')
+          resolve()
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  })
+
   it('fails clone with socket error', async function () {
     const cmd = `${util.terminusdbScript()} clone --user=${util.randomString()} --password=${util.randomString()}`
     const urls = [
@@ -34,8 +107,8 @@ describe('cli-clone-push-pull', function () {
       'http://' + util.randomString() + ':65535/' + util.randomString(),
     ]
     // We run this at least twice to make sure that the error is the same.
-    // Previously, the database would be created during the first run, and the
-    // second run had a different error.
+    // A clone that creates its database on the first attempt would error
+    // differently on the second; both attempts must fail identically.
     for (const url of urls) {
       await execEnv(cmd + ' ' + url)
         .then((r) => {

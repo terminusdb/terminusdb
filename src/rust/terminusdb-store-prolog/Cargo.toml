@@ -15,7 +15,6 @@ swipl = {version="0.3.16", features=["serde"]}
 #terminus-store = {version="0.21.5", features=[]}
 terminus-store = {git="https://github.com/terminusdb-org/terminusdb-store", tag="v0.23.1"}
 hex = "0.4.2"
-encoding_rs = "0.8.24"
 chrono = "0.4"
 rug = {version="1.16", default-features=false, features=["integer","rational"]}
 base64 = "0.13"

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 
-ARG SWIPL_VERSION=11.0.2
+ARG SWIPL_VERSION=11.0.4
 ARG DIST=community
 ARG SKIP_TESTS=false
 # No defaults: the UI pins live in UI_VERSIONS and are passed via --build-arg
