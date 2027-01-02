@@ -1115,7 +1115,10 @@ Set the servername to use for\fBterminusdb serve\fR\. Default is \fB127\.0\.0\.1
 Set the port to use for\fBterminusdb serve\fR\. Default is \fB6363\fR\.
 .TP
 \fBTERMINUSDB_SERVER_WORKERS\fR
-Set the number of worker threads to use for \fBterminusdb serve\fR\. Default is \fB8\fR\.
+Set the number of worker threads to use for \fBterminusdb serve\fR\. Rust request workers use \fBTERMINUSDB_WORKER_POOL_SIZE\fR when it is set, and this variable otherwise\. Default is \fB16\fR for request workers under the Rust backend; the SWI backend and elaboration workers default to the number of CPUs\. Use at least 2 request workers: with fewer the Rust request worker pool logs a warning, because one request that does not wait for another server then stops every other request\.
+.TP
+\fBTERMINUSDB_WORKER_POOL_SIZE\fR
+Set the number of request workers under the Rust backend\. Overrides \fBTERMINUSDB_SERVER_WORKERS\fR\. Default is \fB16\fR\.
 .TP
 \fBTERMINUSDB_SERVER_MAX_TRANSACTION_RETRIES\fR
 Set the transaction retry count\. Default is \fB3\fR\.
