@@ -220,6 +220,19 @@ server_backend(Backend) :-
     ;   Backend = rust
     ).
 
+:- multifile thread_httpd:open_client_hook/6.
+
+% As the server opens a connection itself, and without a delay: the end of an
+% answer in chunks is a small write of its own. The kernel would hold it back
+% until the client acknowledges the part before it, and a client waits about
+% 40 ms with that.
+thread_httpd:open_client_hook(tcp_client(Socket, Goal, Peer), Goal, In, Out,
+                              [peer(Peer), protocol(http)], _Options) :-
+    catch(tcp_setopt(Socket, nodelay),
+          Error,
+          json_log_warning_formatted('Answers to ~w can end late: ~w', [Peer, Error])),
+    tcp_open_socket(Socket, In, Out).
+
 %% start_server_backend(+Backend, +ListenAddress, +Port, +Workers) is det.
 %%
 %  Start the selected HTTP server backend on Port.
@@ -429,6 +442,48 @@ test(a_worker_inherits_the_message_flags,
     thread_join(Worker, Status).
 
 :- end_tests(messages_while_serving).
+
+:- begin_tests(answer_without_delay).
+:- use_module(library(http/thread_httpd), [http_server/2, http_stop_server/2]).
+:- use_module(library(lists), [nth1/3]).
+:- use_module(library(readutil), [read_line_to_string/2]).
+
+answer_in_chunks(_Request) :-
+    format("Content-Type: text/plain~nTransfer-Encoding: chunked~n~nthe answer"),
+    flush_output.
+
+% Rest is the time between the first byte of an answer and its last.
+rest_of_answer(Stream, Rest) :-
+    format(Stream, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Keep-Alive\r\n\r\n", []),
+    flush_output(Stream),
+    get_code(Stream, _),
+    get_time(Start),
+    repeat,
+    read_line_to_string(Stream, "0"),
+    read_line_to_string(Stream, ""),
+    !,
+    get_time(End),
+    Rest is End - Start.
+
+% An end that waits for the client comes 40 ms late in nearly every answer. A
+% busy machine delays some of them.
+test(the_end_of_an_answer_in_chunks_does_not_wait_for_the_client) :-
+    setup_call_cleanup(
+        http_server(answer_in_chunks, [port(localhost:Port), workers(1), silent(true)]),
+        setup_call_cleanup(
+            tcp_connect(localhost:Port, Stream, []),
+            findall(Rest,
+                    (   between(1, 20, _),
+                        rest_of_answer(Stream, Rest)
+                    ),
+                    Rests),
+            close(Stream)),
+        http_stop_server(localhost:Port, [])),
+    msort(Rests, Sorted),
+    nth1(10, Sorted, Middle),
+    assertion(Middle < 0.02).
+
+:- end_tests(answer_without_delay).
 
 :- begin_tests(welcome_banner).
 
