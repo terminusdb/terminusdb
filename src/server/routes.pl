@@ -25,6 +25,7 @@
 :- reexport(core(util/syntax)).
 :- use_module(core(util)).
 :- use_module(core(util/trace_context), [parse_traceparent/3]).
+:- use_module(core(util/sent_text)).
 :- use_module(core(triple)).
 :- use_module(core(query)).
 :- use_module(core(transaction)).
@@ -989,7 +990,7 @@ woql_handler_helper(Request, System_DB, Auth, Path_Option) :-
         Request,
         (   (   http_read_woql_json_semidet(json_dict(JSON), Request)
             ->  Files = []
-            ;   http_read_multipart_semidet(Request, Form_Data),
+            ;   http_read_multipart_semidet(Request, Form_Data, [validate_text_files(true)]),
                 http_read_multipart_woql_json_semidet(Form_Data, JSON, Other_Form_Data),
                 collect_multipart_files(Other_Form_Data, Files)
             ->  true
@@ -3637,6 +3638,11 @@ handle_graphql_error(error(resource_error(max_request_size), context(_, payload_
     cors_reply_json(Request,
                     json{'errors': [json{message: Msg, extensions: json{code: "PAYLOAD_TOO_LARGE"}}]},
                     [status(413)]).
+handle_graphql_error(error(json_parse_error(_Line, _Column), _), Request) :-
+    !,
+    cors_reply_json(Request,
+                    json{'errors': [json{message: "Malformed JSON in request body", extensions: json{code: "BAD_REQUEST"}}]},
+                    [status(400)]).
 handle_graphql_error(error(authentication_incorrect(_Auth), _), Request) :-
     cors_reply_json(Request,
                     json{'errors': [json{message: "Authentication incorrect"}]},
@@ -3808,7 +3814,9 @@ cors_catch(Request, Goal) :-
     catch(Goal,
           E,
           (
-              (   E = error(resource_error(max_request_size), _)
+              (   (   E = error(resource_error(max_request_size), _)
+                  ;   E = error(sent_text_not_utf8(_, _), _)
+                  )
               ->  hold_connection(Request)
               ;   true),
               write_cors_headers(Request),
@@ -4041,8 +4049,12 @@ api_report_errors(API,Request,Goal) :-
     catch_with_backtrace(
         Goal,
         Error,
-        do_or_die(api_error_http_reply(API,Error,Request),
-                  Error)
+        (   (   Error = error(sent_text_not_utf8(_, _), _)
+            ->  hold_connection(Request)
+            ;   true),
+            do_or_die(api_error_http_reply(API,Error,Request),
+                      Error)
+        )
     ).
 
 %%%%%%%%%%%%%%%%%%%% Access Rights %%%%%%%%%%%%%%%%%%%%%%%%%
@@ -4326,9 +4338,10 @@ try_get_param(Key,Request,Value) :-
     !,
     member(mime(Mime_Header,Encoded_Value,_),Form_Data),
     memberchk(name(Key), Mime_Header),
+    form_part_text(Mime_Header, Encoded_Value, Text),
     (   json_mime_type(Mime_Header)
-    ->  atom_json_dict(Encoded_Value,Value,[default_tag(json)])
-    ;   uri_encoded(query_value, Value, Encoded_Value)).
+    ->  atom_json_dict(Text,Value,[default_tag(json)])
+    ;   uri_encoded(query_value, Value, Text)).
 try_get_param(Key,Request,Value) :-
     % GET or POST (but not application/json)
     memberchk(method(Method), Request),
@@ -4582,9 +4595,10 @@ get_param(Key,Request,Value) :-
     !,
     memberchk(mime(Mime_Header,Encoded_Value,_),Form_Data),
     memberchk(name(Key), Mime_Header),
+    form_part_text(Mime_Header, Encoded_Value, Text),
     (   json_mime_type(Mime_Header)
-    ->  atom_json_dict(Encoded_Value,Value,[default_tag(json)])
-    ;   uri_encoded(query_value, Value, Encoded_Value)).
+    ->  atom_json_dict(Text,Value,[default_tag(json)])
+    ;   uri_encoded(query_value, Value, Text)).
 get_param(Key,Request,Value) :-
     % GET or POST (but not application/json)
     memberchk(method(Method), Request),
@@ -4654,7 +4668,7 @@ http_read_document_stream(Stream, Request, InputFormat) :-
     ;   http_read_raw_document_stream(Stream, Request)
     ).
 
-http_read_compressed_string(Request, ContentEncoding, TextEncoding, String) :-
+http_read_compressed_octets(Request, ContentEncoding, Octets) :-
     new_memory_file(CompressedFile),
     call_cleanup(
         (   setup_call_cleanup(
@@ -4663,12 +4677,12 @@ http_read_compressed_string(Request, ContentEncoding, TextEncoding, String) :-
                 close(CompressedOutput)),
             setup_call_cleanup(
                 open_memory_file(CompressedFile, read, CompressedInput, [type(binary), encoding(octet)]),
-                http_read_compressed_stream(CompressedInput, ContentEncoding, TextEncoding, String),
+                http_read_compressed_stream(CompressedInput, ContentEncoding, Octets),
                 close(CompressedInput))
         ),
         free_memory_file(CompressedFile)).
 
-http_read_compressed_stream(CompressedInput, ContentEncoding, TextEncoding, String) :-
+http_read_compressed_stream(CompressedInput, ContentEncoding, Octets) :-
     max_body_size(MaxBodySize),
     CopyLimit is MaxBodySize + 1,
     new_memory_file(MemoryFile),
@@ -4684,17 +4698,23 @@ http_read_compressed_stream(CompressedInput, ContentEncoding, TextEncoding, Stri
             (   Size > MaxBodySize
             ->  throw(error(resource_error(max_request_size),
                             context(_, payload_too_large(MaxBodySize))))
-            ;   memory_file_to_string(MemoryFile, String, TextEncoding)
+            ;   memory_file_to_string(MemoryFile, Octets, octet)
             )
         ),
         free_memory_file(MemoryFile)).
 
 http_read_raw_document_stream(Stream, Request) :-
     (   content_encoded(Request, Encoding)
-    ->  http_read_compressed_string(Request, Encoding, octet, BufferedString)
+    ->  http_read_compressed_octets(Request, Encoding, BufferedString)
     ;   http_read_data(Request, BufferedString, [to(string)])
     ),
     open_string(BufferedString, Stream).
+
+http_read_body_octets(Request, Octets) :-
+    (   content_encoded(Request, Encoding)
+    ->  http_read_compressed_octets(Request, Encoding, Octets)
+    ;   http_read_data(Request, Octets, [to(string), input_encoding(octet)])
+    ).
 
 /*
  * http_read_json_stream_for_documents(-Stream, +Request) is det.
@@ -4718,12 +4738,10 @@ http_read_json_stream_for_documents(Stream, Request) :-
     http_read_json_stream_for_documents_body(Stream, Request).
 
 http_read_json_stream_for_documents_body(Stream, Request) :-
-    (   content_encoded(Request, Encoding)
-    ->  http_read_compressed_string(Request, Encoding, octet, BufferedString)
-    ;   % Uncompressed request - read raw bytes, no charset decoding.
-        http_read_data(Request, BufferedString, [to(string), input_encoding(octet)])
-    ),
-    open_string(BufferedString, Stream).
+    http_read_body_octets(Request, Octets),
+    check_sent_octets(request_body, Octets),
+    % The JSON parser reads the raw bytes, so the stream is not decoded.
+    open_string(Octets, Stream).
 
 /*
  * http_read_utf8(-Output, Request) is det.
@@ -4735,15 +4753,11 @@ http_read_json_stream_for_documents_body(Stream, Request) :-
  *   - json_dict(JSON) to read into a JSON dict
  */
 http_read_utf8(stream(Stream), Request) :-
-    (   content_encoded(Request, Encoding)
-    ->  http_read_compressed_string(Request, Encoding, utf8, S1),
-        open_string(S1, Stream)
-    ;   http_read_data(Request, String, [to(string), input_encoding(utf8)]),
-        open_string(String, Stream)
-    ).
+    http_read_utf8(string(String), Request),
+    open_string(String, Stream).
 http_read_utf8(string(String), Request) :-
-    http_read_utf8(stream(Stream), Request),
-    read_string(Stream, _Length, String).
+    http_read_body_octets(Request, Octets),
+    sent_octets_text(request_body, Octets, String).
 http_read_utf8(json_dict(JSON), Request) :-
     http_read_utf8(string(String), Request),
     read_json_dict(String, JSON).
@@ -4796,11 +4810,70 @@ http_read_woql_json_semidet(Output, Request) :-
  * http_read_multipart_semidet(+Request, -Form_Data) is semidet.
  *
  * - Fail if the minimal requirements for multipart/form-data input are not met.
- * - Read the request payload as multipart form data.
+ * - Read the request payload as multipart form data. Form_Data is a list of
+ *   mime(Mime_Header, file(File), []) for a file part and
+ *   mime(Mime_Header, Octets, []) for a field. The parts keep their bytes;
+ *   form_part_text/3 decodes a text part.
  */
 http_read_multipart_semidet(Request, Form_Data) :-
+    http_read_multipart_semidet(Request, Form_Data, []).
+
+http_read_multipart_semidet(Request, Form_Data, Options) :-
     multipart_content_type(Request),
-    http_read_data(Request, Form_Data, [on_filename(save_post_file), form_data(mime)]).
+    (   option(validate_text_files(true), Options)
+    ->  On_Filename = save_post_file(true)
+    ;   On_Filename = save_post_file(false)),
+    http_read_data(Request, Parts, [on_filename(On_Filename), input_encoding(octet)]),
+    is_list(Parts),
+    maplist(form_part_mime, Parts, Form_Data).
+
+save_post_file(Validate, In, saved_file(Mime_Header, File), Options) :-
+    option(filename(Filename), Options),
+    maplist(form_part_property, Options, Mime_Header),
+    tmp_file_stream(octet, File, Out),
+    catch(
+        call_cleanup(
+            copy_post_file(Validate, Mime_Header, Filename, In, Out),
+            close(Out)),
+        Error,
+        (   catch(delete_file(File), _, true),
+            throw(Error))).
+
+copy_post_file(Validate, Mime_Header, Filename, In, Out) :-
+    (   copy_validation_source(Validate, Mime_Header, Filename, Source)
+    ->  copy_sent_stream(Source, In, Out)
+    ;   copy_stream_data(In, Out)
+    ).
+
+copy_validation_source(true, Mime_Header, Filename, Source) :-
+    !,
+    (   memberchk(name(payload), Mime_Header)
+    ->  Source = form_part(payload)
+    ;   Source = file(Filename)).
+copy_validation_source(false, Mime_Header, _, form_part(payload)) :-
+    memberchk(name(payload), Mime_Header).
+
+form_part_property(media(Type/Subtype, _), type(Content_Type)) :-
+    !,
+    atomic_list_concat([Type, Subtype], /, Content_Type).
+form_part_property(Property, Property).
+
+form_part_mime(_Name=saved_file(Mime_Header, File), mime(Mime_Header, file(File), [])) :-
+    !.
+form_part_mime(Name=Value, mime([name(Name)], Octets, [])) :-
+    text_to_string(Value, Octets).
+
+form_part_text(Mime_Header, file(File), Text) :-
+    !,
+    memberchk(name(Name), Mime_Header),
+    setup_call_cleanup(
+        open(File, read, Stream, [encoding(octet)]),
+        read_string(Stream, _, Octets),
+        close(Stream)),
+    sent_octets_text(form_part(Name), Octets, Text).
+form_part_text(Mime_Header, Octets, Text) :-
+    memberchk(name(Name), Mime_Header),
+    sent_octets_text(form_part(Name), Octets, Text).
 
 /*
  * http_read_multipart_json_semidet(+Form_Data, -JSON, -Form_Data_Out) is semidet.
@@ -4815,7 +4888,8 @@ http_read_multipart_json_semidet([], _JSON, []) :-
 http_read_multipart_json_semidet([mime(Mime_Header, Value, _) | Form_Data], JSON, Form_Data) :-
     json_mime_type(Mime_Header),
     !,
-    read_json_dict(Value, JSON).
+    form_part_text(Mime_Header, Value, Text),
+    read_json_dict(Text, JSON).
 http_read_multipart_json_semidet([Part | Form_Data], JSON, [Part | Form_Data_Out]) :-
     http_read_multipart_json_semidet(Form_Data, JSON, Form_Data_Out).
 
@@ -4826,7 +4900,8 @@ http_read_multipart_woql_json_semidet([], _JSON, []) :-
 http_read_multipart_woql_json_semidet([mime(Mime_Header, Value, _) | Form_Data], JSON, Form_Data) :-
     json_mime_type(Mime_Header),
     !,
-    read_woql_json_dict(Value, JSON).
+    form_part_text(Mime_Header, Value, Text),
+    read_woql_json_dict(Text, JSON).
 http_read_multipart_woql_json_semidet([Part | Form_Data], JSON, [Part | Form_Data_Out]) :-
     http_read_multipart_woql_json_semidet(Form_Data, JSON, Form_Data_Out).
 
@@ -4856,27 +4931,14 @@ get_payload(Payload,Request) :-
     memberchk(multipart(Form_Data),Request),
     member(mime(Meta,Value,_),Form_Data),
     memberchk(name(payload), Meta),
-    read_json_dict(Value, Payload).
+    form_part_text(Meta, Value, Text),
+    read_json_dict(Text, Payload).
 
 /*
  * request_remote_authorization(Request, Authorization) is det.
  */
 request_remote_authorization(Request, Token) :-
     memberchk(authorization_remote(Token),Request).
-
-/*
- * save_post_file(In,File_Spec,Options) is det.
- *
- * Saves a temporary octet stream to a file. Used for multipart
- * file passing via POST.
- */
-save_post_file(In, file(Filename, File), Options) :-
-    option(filename(Filename), Options),
-    setup_call_cleanup(
-        tmp_file_stream(octet, File, Out),
-        copy_stream_data(In, Out),
-        close(Out)
-    ).
 
 /*
  * collect_multipart_files(+Parts, -Files) is det.
@@ -4886,13 +4948,8 @@ save_post_file(In, file(Filename, File), Options) :-
  */
 collect_multipart_files(Parts, Files) :-
     convlist(
-        [mime(Mime_Header, Data, _), Filename=Temp_Filename]>>(
-            memberchk(filename(Filename), Mime_Header),
-            setup_call_cleanup(
-                tmp_file_stream(octet, Temp_Filename, Out),
-                write(Out, Data),
-                close(Out)
-            )
+        [mime(Mime_Header, file(Temp_Filename), _), Filename=Temp_Filename]>>(
+            memberchk(filename(Filename), Mime_Header)
         ),
         Parts,
         Files
@@ -4906,15 +4963,10 @@ collect_multipart_files(_Parts, []).
 collect_posted_named_files(Request,Files) :-
     memberchk(multipart(Parts), Request),
     !,
-    convlist([mime(Mime_Header,Data,_),Name=Temp_Filename]>>(
+    convlist([mime(Mime_Header,file(Temp_Filename),_),Name=Temp_Filename]>>(
                  memberchk(filename(_),Mime_Header),
                  memberchk(name(Name),Mime_Header),
-                 \+ json_mime_type(Mime_Header),
-                 setup_call_cleanup(
-                     tmp_file_stream(octet, Temp_Filename, Out),
-                     write(Out, Data),
-                     close(Out)
-                 )
+                 \+ json_mime_type(Mime_Header)
              ),Parts,Files).
 collect_posted_named_files(_Request,[]).
 
