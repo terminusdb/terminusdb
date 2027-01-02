@@ -6,6 +6,7 @@
 
 
 :- use_module(core(util)).
+:- use_module(core(util/network_wait)).
 :- use_module(core(query)).
 :- use_module(core(account)).
 :- use_module(core(transaction)).
@@ -82,8 +83,9 @@ authorized_fetch(Authorization, URL, Repository_Head_Option, Payload_Option) :-
                            json_object(dict), status_code(Status)],
                           Options),
     catch(
-        http_post(
-            Pack_URL, json(Document), Payload, Options),
+        while_waiting_for_a_server(
+            http_post(
+                Pack_URL, json(Document), Payload, Options)),
         error(Err, _),
         throw(error(http_open_error(Err), _))
     ),

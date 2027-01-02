@@ -18,6 +18,7 @@
 :- use_module(library(option)).
 :- use_module(library(lists)).
 :- use_module(library(apply)).
+:- use_module(library(pairs)).
 :- use_module(library(strings)).
 :- use_module(library(memfile)).
 :- use_module(library(readutil)).
@@ -27,25 +28,50 @@
 :- use_module(core(plugin_api), [plugin_error_response/2]).
 :- use_module(core(util), [saved_request/5]).
 :- use_module(core(util/json_log)).
+:- use_module(core(util/network_wait)).
 :- use_module(core(util/test_utils), [with_quiet_user_error/1]).
 :- use_module(server(routes/srv_http)).
 :- use_module(server(routes/tdb_http_handler)).
 
 %% Worker pool state
 %%
-%% The pool uses a message queue per worker. Requests are round-robin
-%% distributed. Each worker thread runs worker_loop/1, which blocks on
-%% its message queue waiting for work.
+%% The pool has one message queue, request_queue/1, that every ordinary
+%% worker reads. Each worker thread runs worker_loop/1, which blocks on
+%% that queue waiting for work, so a request goes to whichever worker is
+%% free first. A request waits only when every worker is busy: it never
+%% waits behind one busy worker while another is idle. (A queue for each
+%% worker, filled in turn, made every Nth request wait behind a long
+%% request, and made a worker that called its own server wait for a
+%% request that stood in its own queue.)
 %%
-%% worker/3 associates each worker's queue, thread ID, and alias.
+%% worker/3 associates each worker's queue, thread ID, and alias. The
+%% ordinary workers share the queue; the indexer worker has its own.
 %% Threads are created with detached(false) so that thread death is
 %% observable via thread_property/2. A dead worker is a fatal condition
 %% that must crash the server, not silently degrade.
 
-:- dynamic round_robin_queue/1.
+:- dynamic request_queue/1.  % request_queue(Queue): the queue of the ordinary workers
 :- dynamic worker/3.  % worker(Queue, ThreadId, Alias)
 
 :- dynamic indexer_queue/1.
+
+%% Stand-ins
+%%
+%% A worker that waits for another server (network_wait) does no work, so
+%% a stand-in takes its place for that time: one more worker on the same
+%% queue. When the wait is over, one worker that has nothing to do leaves.
+%% The number of workers that do work stays the number that was configured.
+%% Without this, a server that is its own remote waits for itself as soon
+%% as every worker waits for the remote.
+:- dynamic stand_in_number/1.   % the number that was given last
+:- dynamic active_stand_in/1.   % active_stand_in(Number): a wait that is not over
+
+%% max_stand_ins(-Max) is det.
+%%
+%%  A wait beyond this many runs without a stand-in, with a warning in the
+%%  log, so that calls to a remote that does not answer cannot make
+%%  threads without end.
+max_stand_ins(256).
 
 %% Watchdog state
 %%
@@ -57,8 +83,10 @@
 %% rather than silently degrading.
 %%
 %% worker_busy/2 tracks which workers are currently processing:
-%%   worker_busy(Alias, DispatchTime)
-%% The watchdog clears this when 'ready' is received.
+%%   worker_busy(Alias, StartTime)
+%% A worker sets its own entry when it takes a request and clears it
+%% when it has finished, so no other thread can clear the entry of a
+%% request that the worker has just taken.
 
 :- dynamic worker_busy/2.
 :- dynamic watchdog_running/0.
@@ -81,7 +109,7 @@
 %%  Returns a dict with pool size, idle count, and busy count.
 %%  Intended for Prometheus metrics collection.
 worker_pool_stats(Stats) :-
-    findall(Alias, (round_robin_queue(Q), worker(Q, _, Alias)), AllAliases),
+    findall(Alias, (request_queue(Q), worker(Q, _, Alias)), AllAliases),
     length(AllAliases, Total),
     findall(Alias, worker_busy(Alias, _), BusyAliases),
     length(BusyAliases, Busy),
@@ -137,19 +165,26 @@ watchdog_grace_period(Grace) :-
 
 %% init_request_worker_pool(+Workers) is det.
 %%
-%%  Spawn Workers SWI-Prolog threads, each with its own message queue.
+%%  Spawn Workers SWI-Prolog threads that all read one message queue.
 %%  Must be called once at server startup from the main engine thread.
 init_request_worker_pool(Workers) :-
     (   getenv('TERMINUSDB_WORKER_MEMORY_LOGGING', _)
     ->  set_prolog_flag(worker_memory_logging, true)
     ;   true
     ),
+    (   few_workers_warning(Workers, Warning)
+    ->  json_log_warning_formatted("~s", [Warning])
+    ;   true
+    ),
+    (   request_queue(Queue)
+    ->  true
+    ;   message_queue_create(Queue),
+        assertz(request_queue(Queue))
+    ),
     (   between(1, Workers, I),
-        message_queue_create(Queue),
         atom_concat(worker_, I, Alias),
         thread_create(worker_loop(Queue), ThreadId,
                       [detached(false), alias(Alias)]),
-        assertz(round_robin_queue(Queue)),
         assertz(worker(Queue, ThreadId, Alias)),
         fail
     ;   true
@@ -165,48 +200,135 @@ init_request_worker_pool(Workers) :-
     ),
     start_watchdog.
 
+%% few_workers_warning(+Workers, -Warning) is semidet.
+%%
+%%  The warning for a pool that is so small that one long request stops
+%%  every other request, the health check included.
+few_workers_warning(Workers, Warning) :-
+    Workers < 2,
+    format(string(Warning),
+           "The server has ~w request worker(s). While one request that does not wait for another server runs, no other request is answered. Set TERMINUSDB_WORKER_POOL_SIZE to 2 or more; if it is unset, set TERMINUSDB_SERVER_WORKERS to 2 or more.",
+           [Workers]).
+
 %% stop_request_worker_pool is det.
 %%
 %%  Every step tolerates absence, so a partially started pool stops too.
 stop_request_worker_pool :-
-    forall(worker(Queue, _T1, _A1),
-           catch(thread_send_message(Queue, shutdown), _, true)),
-    forall(worker(Queue, ThreadId, _A2),
-           (   catch(thread_join(ThreadId, _), _, true),
-               catch(message_queue_destroy(Queue), _, true)
-           )),
+    %% Stop the watchdog before the workers. It must not see a worker that
+    %% has exited for shutdown while its worker/3 entry is still present.
     (   watchdog_queue(WQ)
     ->  catch(thread_send_message(WQ, stop), _, true),
         catch(thread_join(worker_watchdog, _), _, true),
         catch(message_queue_destroy(WQ), _, true)
     ;   true
     ),
+    %% One shutdown message for each worker: the ordinary workers share
+    %% a queue, and each of them takes one message and exits.
+    forall(worker(Queue, _T1, _A1),
+           catch(thread_send_message(Queue, shutdown), _, true)),
+    forall(worker(_Q2, ThreadId, _A2),
+           catch(thread_join(ThreadId, _), _, true)),
+    %% Destroy a queue only when every worker that read it has exited.
+    findall(Queue, worker(Queue, _T3, _A3), Queues0),
+    sort(Queues0, Queues),
+    forall(member(Queue, Queues),
+           catch(message_queue_destroy(Queue), _, true)),
+    forall(( request_queue(Queue), \+ memberchk(Queue, Queues) ),
+           catch(message_queue_destroy(Queue), _, true)),
     retractall(worker(_, _, _)),
-    retractall(round_robin_queue(_)),
+    retractall(request_queue(_)),
     retractall(indexer_queue(_)),
     retractall(worker_busy(_, _)),
     retractall(watchdog_queue(_)),
     retractall(watchdog_running),
+    retractall(stand_in_number(_)),
+    retractall(active_stand_in(_)),
     retractall(active_pipe(_, _, _)),
     retractall(active_pipe_request(_, _)).
 
+network_wait:around_wait(Goal) :-
+    setup_call_cleanup(
+        request_worker_pool:start_stand_in(Stand_In),
+        once(Goal),
+        request_worker_pool:end_stand_in(Stand_In)).
+
+%% start_stand_in(-Stand_In) is det.
+%%
+%%  Add a worker to the queue of the calling worker. Stand_In is
+%%  some(Queue, Number) for end_stand_in/1, or none: when the caller is no ordinary worker (the
+%%  command line, the indexer), or when there are too many stand-ins.
+start_stand_in(Stand_In) :-
+    (   request_queue(Queue),
+        thread_self(Self),
+        worker(Queue, Self, _)
+    ->  with_mutex(worker_stand_ins, add_stand_in(Queue, Stand_In))
+    ;   Stand_In = none
+    ).
+
+add_stand_in(Queue, Stand_In) :-
+    aggregate_all(count, active_stand_in(_), Count),
+    max_stand_ins(Max),
+    (   Count < Max
+    ->  (   retract(stand_in_number(Last)) -> true ; Last = 0 ),
+        Number is Last + 1,
+        assertz(stand_in_number(Number)),
+        atom_concat(worker_stand_in_, Number, Alias),
+        %% The worker is registered before the thread can read the queue,
+        %% so a leave cannot briefly leave the pool without a worker.
+        thread_create(stand_in_loop(Queue), ThreadId,
+                      [detached(false), alias(Alias)]),
+        assertz(worker(Queue, ThreadId, Alias)),
+        assertz(active_stand_in(Number)),
+        Stand_In = some(Queue, Number)
+    ;   json_log_warning_formatted(
+            "~w workers wait for other servers. No stand-in is started for this one.",
+            [Count]),
+        Stand_In = none
+    ).
+
+stand_in_loop(Queue) :-
+    worker_loop(Queue).
+
+%% end_stand_in(+Stand_In) is det.
+%%
+%%  Ask one worker to leave. The message waits behind the requests that
+%%  arrived before it, so a request never loses its worker.
+end_stand_in(none).
+end_stand_in(some(Queue, Number)) :-
+    retractall(active_stand_in(Number)),
+    catch(thread_send_message(Queue, leave), _, true).
+
+%% leave_pool(+Queue) is det.
+%%
+%%  End the calling worker. Its entry goes first: check_worker_alive/1 and
+%%  the watchdog stop the server for a dead thread that is still in the
+%%  pool, and only for that.
+leave_pool(Queue) :-
+    thread_self(Self),
+    retractall(worker(Queue, Self, _)),
+    thread_detach(Self),
+    throw(left_pool).
+
 %% check_worker_alive(+Queue) is det.
 %%
-%%  Verify that the worker thread associated with the given queue is
-%%  still running. If the thread has died, this is a fatal condition —
-%%  the server must crash rather than dispatching to a dead queue and
-%%  hanging forever.
+%%  Verify that every worker thread that reads the given queue is
+%%  still running. If a thread has died, this is a fatal condition —
+%%  the server must crash rather than run on with a worker missing, or
+%%  dispatch to a queue that nobody reads and hang forever.
 check_worker_alive(Queue) :-
-    (   worker(Queue, ThreadId, Alias)
-    ->  (   catch(thread_property(ThreadId, status(Status)), _, Status = not_found),
-            (   Status == running
-            ->  true
-            ;   json_log_error_formatted(
-                    "FATAL: Worker thread ~w (alias ~w) is dead (status: ~w). Crashing server to prevent indeterminate state.",
-                    [ThreadId, Alias, Status]),
-                halt(1)
-            )
-        )
+    (   worker(Queue, _, _)
+    ->  forall(worker(Queue, ThreadId, Alias),
+               (   catch(thread_property(ThreadId, status(Status)), _, Status = not_found),
+                   (   (   Status == running
+                       ;   \+ worker(Queue, ThreadId, Alias)  %% it left meanwhile
+                       )
+                   ->  true
+                   ;   json_log_error_formatted(
+                           "FATAL: Worker thread ~w (alias ~w) is dead (status: ~w). Crashing server to prevent indeterminate state.",
+                           [ThreadId, Alias, Status]),
+                       halt(1)
+                   )
+               ))
     ;   json_log_error_formatted(
             "FATAL: No worker thread associated with queue ~w. Crashing server to prevent indeterminate state.",
             [Queue]),
@@ -216,17 +338,16 @@ check_worker_alive(Queue) :-
 %% dispatch_request(+RequestDict, +HandlerModule, +HandlerName,
 %%                  +InputStreamId, +ResponseStreamId) is det.
 %%
-%%  Enqueue a stream request to the worker pool. The request is sent to the
-%%  next available worker queue in round-robin order. The worker will:
+%%  Enqueue a stream request to the worker pool. The request is put in the
+%%  queue that every ordinary worker reads, and the first free worker
+%%  takes it. The worker will:
 %%    1. Drain the input stream into a memory file (octet encoding)
 %%    2. Build a SWI request from the request dict + body memory file
 %%    3. Capture the handler output, parse it into a response dict
 %%    4. Send the response to the Rust response stream and close it
 dispatch_request(Request, HandlerModule, HandlerName, InputStreamId, ResponseStreamId) :-
-    (   retract(round_robin_queue(Q))
-    ->  assertz(round_robin_queue(Q)),
-        check_worker_alive(Q),
-        mark_worker_busy(Q),
+    (   request_queue(Q)
+    ->  check_worker_alive(Q),
         thread_send_message(Q, work(stream(Request, HandlerModule, HandlerName, InputStreamId, ResponseStreamId)))
     ;   json_log_error_formatted("dispatch_request: no worker queue available", []),
         throw(error(no_worker_available, _))
@@ -244,10 +365,8 @@ dispatch_request(Request, HandlerModule, HandlerName, InputReadFd, OutputWriteFd
 %% dispatch_request(+RequestDict, +HandlerModule, +HandlerName,
 %%                  +InputReadFd, +OutputWriteFd, +Binary, +RequestId) is det.
 dispatch_request(Request, HandlerModule, HandlerName, InputReadFd, OutputWriteFd, Binary, RequestId) :-
-    (   retract(round_robin_queue(Q))
-    ->  assertz(round_robin_queue(Q)),
-        check_worker_alive(Q),
-        mark_worker_busy(Q),
+    (   request_queue(Q)
+    ->  check_worker_alive(Q),
         enqueue_pipe_work(Q, Request, HandlerModule, HandlerName, InputReadFd, OutputWriteFd, Binary, RequestId)
     ;   json_log_error_formatted("dispatch_request: no worker queue available", []),
         throw(error(no_worker_available, _))
@@ -274,21 +393,25 @@ enqueue_pipe_work(Queue, Request, HandlerModule, HandlerName, InputReadFd, Outpu
 
 %% mark_worker_busy(+Queue) is det.
 %%
-%%  Record that the worker associated with this queue has been assigned
-%%  work. The watchdog uses this to determine which workers should have
-%%  signaled 'ready' by now.
+%%  Called by a worker for itself when it has taken a request from
+%%  Queue. Records the time, which the watchdog uses to find a worker
+%%  that died or that has been busy for long. Only an ordinary worker
+%%  is marked: an index run legitimately holds the indexer worker for
+%%  minutes, so the busy-warning does not apply to it.
 mark_worker_busy(Queue) :-
-    (   worker(Queue, _ThreadId, Alias)
+    (   request_queue(Queue),
+        thread_self(Self),
+        worker(Queue, Self, Alias)
     ->  get_time(Now),
         retractall(worker_busy(Alias, _)),
         assertz(worker_busy(Alias, Now))
-    ;   true  %% no worker found — check_worker_alive will handle it
+    ;   true  %% the indexer worker, or a thread that is not in the pool
     ).
 
 %% mark_worker_ready(+Alias) is det.
 %%
-%%  Clear the busy flag for a worker that has signaled 'ready'.
-%%  Called by the watchdog when it receives a 'ready' message.
+%%  Clear the busy flag of a worker. Called by the worker for itself
+%%  when it has finished a request, before it signals the watchdog.
 mark_worker_ready(Alias) :-
     retractall(worker_busy(Alias, _)).
 
@@ -380,16 +503,19 @@ start_watchdog :-
 
 %% signal_worker_ready(+Queue) is det.
 %%
-%%  Called by a worker after it has completed a request (handler +
-%%  cleanup) and is about to return to thread_get_message. This tells
-%%  the watchdog that the worker is healthy and available for more work.
+%%  Called by a worker for itself after it has completed a request
+%%  (handler + cleanup) and is about to return to thread_get_message.
+%%  It clears its own busy flag and tells the watchdog that the worker
+%%  is healthy and available for more work.
 signal_worker_ready(Queue) :-
-    (   watchdog_queue(WQ)
-    ->  (   worker(Queue, _, Alias)
+    (   thread_self(Self),
+        worker(Queue, Self, Alias)
+    ->  mark_worker_ready(Alias),
+        (   watchdog_queue(WQ)
         ->  thread_send_message(WQ, ready(Alias))
-        ;   true  %% no worker entry — shouldn't happen in production
+        ;   true  %% watchdog not started (e.g., in unit tests)
         )
-    ;   true  %% watchdog not started (e.g., in unit tests)
+    ;   true  %% no worker entry — shouldn't happen in production
     ).
 
 %% watchdog_loop(+Queue) is det.
@@ -401,8 +527,10 @@ signal_worker_ready(Queue) :-
 %%  running but stuck, dump the stack and crash.
 watchdog_loop(Queue) :-
     (   thread_get_message(Queue, Message, [timeout(5)])
-    ->  (   Message = ready(Alias)
-        ->  mark_worker_ready(Alias),
+    ->  (   Message = ready(_Alias)
+        ->  %% The worker has cleared its own busy flag. Clearing it here
+            %% too could remove the flag of the request that the worker
+            %% took next.
             Stop = false
         ;   Message == stop
         ->  Stop = true
@@ -418,42 +546,44 @@ watchdog_loop(Queue) :-
 
 %% check_stuck_workers is det.
 %%
-%%  Iterate over all workers that are marked as busy. For each:
+%%  Iterate over all workers. For each:
 %%  - Immediately check if the thread is dead. If so, crash — a dead
-%%    worker is always fatal, regardless of how long it has been busy
-%%    or whether the grace period is disabled. A dead worker means the
-%%    pipe FD is still open and the Rust side is hanging forever.
+%%    worker is always fatal, regardless of whether it is busy or whether
+%%    the grace period is disabled. A dead worker can leave a queued
+%%    request or an open pipe FD with nobody left to answer it.
 %%    halt(1) closes all FDs and terminates the process, causing the
 %%    Rust side to get EOF and return an error.
-%%  - If the thread is running and the grace period is enabled (not
-%%    false), check whether the worker has been busy longer than the
-%%    grace period. If so, log a warning (the worker may be running a
+%%  - If the thread is running, marked busy, and the grace period is
+%%    enabled (not false), check whether the worker has been busy longer
+%%    than the grace period. If so, log a warning (the worker may be running a
 %%    long query or stuck in cleanup). This is NOT a crash — long
 %%    queries are expected. When the grace period is false (disabled),
 %%    no warning is logged.
 check_stuck_workers :-
     get_time(Now),
     watchdog_grace_period(Grace),
-    (   worker_busy(Alias, DispatchTime),
-        worker(_Queue, ThreadId, Alias),
-        Elapsed is Now - DispatchTime,
+    (   worker(_Queue, ThreadId, Alias),
         catch(thread_property(ThreadId, status(Status)), _, Status = not_found),
         (   Status == running
-        ->  (   Grace \== false,
+        ->  (   worker_busy(Alias, DispatchTime),
+                Grace \== false,
+                Elapsed is Now - DispatchTime,
                 Elapsed > Grace
             ->  json_log_error_formatted(
                     "WARNING: Worker ~w (thread ~w) has been busy for ~1f seconds. Thread is running — may be a long query or stuck in cleanup.",
                     [Alias, ThreadId, Elapsed])
-            ;   true  %% running, within grace period or grace disabled — normal
+            ;   true  %% idle, or busy within the grace period
             )
+        ;   \+ worker(_, ThreadId, Alias)
+        ->  true  %% it left meanwhile
         ;   %% Thread is dead or unfindable — crash immediately.
             json_log_error_formatted(
-                "FATAL: Worker ~w (thread ~w) is dead (status: ~w) after ~1f seconds. Crashing server to prevent indeterminate state.",
-                [Alias, ThreadId, Status, Elapsed]),
+                "FATAL: Worker ~w (thread ~w) is dead (status: ~w). Crashing server to prevent indeterminate state.",
+                [Alias, ThreadId, Status]),
             halt(1)
         ),
-        fail  %% backtrack to check all busy workers
-    ;   true  %% no more busy workers
+        fail  %% backtrack to check all workers
+    ;   true  %% no more workers
     ),
     check_pipe_health.
 
@@ -530,6 +660,9 @@ pipe_write_health_check(Fd) :-
 %%  the message queue orphaned and causing all subsequent requests
 %%  dispatched to this worker to hang forever.
 worker_loop(Queue) :-
+    catch(run_worker_loop(Queue), left_pool, true).
+
+run_worker_loop(Queue) :-
     catch(
         worker_loop_iteration(Queue),
         error(client_disconnected, _),
@@ -544,14 +677,17 @@ worker_loop(Queue) :-
                   error(client_disconnected, _), true)
         )
     ),
-    worker_loop(Queue).
+    run_worker_loop(Queue).
 
 worker_loop_iteration(Queue) :-
     thread_get_message(Queue, Message),
     (   Message == shutdown
     ->  thread_exit(shutdown)
+    ;   Message == leave
+    ->  leave_pool(Queue)
     ;   Message = work(stream(Request, HandlerModule, HandlerName, InputStreamId, ResponseStreamId))
-    ->  log_worker_memory(before, HandlerModule, HandlerName),
+    ->  mark_worker_busy(Queue),
+        log_worker_memory(before, HandlerModule, HandlerName),
         catch(
             (   handle_stream_work(Request, HandlerModule, HandlerName, InputStreamId, ResponseStreamId)
             ->  true
@@ -575,7 +711,8 @@ worker_loop_iteration(Queue) :-
         ),
         signal_worker_ready(Queue)
     ;   Message = work(pipe(Request, HandlerModule, HandlerName, InputReadFd, OutputWriteFd, Binary, RequestId))
-    ->  catch(
+    ->  mark_worker_busy(Queue),
+        catch(
             (   log_worker_memory(before, HandlerModule, HandlerName),
                 handle_pipe_work(Request, HandlerModule, HandlerName, InputReadFd, OutputWriteFd, Binary, RequestId)
             ->  true
@@ -1767,6 +1904,81 @@ test(cleanup_inside_catch_preserves_thread) :-
     message_queue_destroy(TestQueue),
     message_queue_destroy(ReadyQueue).
 
+test(a_worker_that_waits_for_a_server_has_a_stand_in,
+     [cleanup((catch(thread_send_message(test_free_worker_hold, go), _, true),
+               stop_request_worker_pool,
+               catch(message_queue_destroy(test_free_worker_q), _, true),
+               catch(message_queue_destroy(test_free_worker_hold), _, true)))]) :-
+    %% The only worker waits for another server. The next requests are
+    %% answered, and after the wait there is one worker again.
+    stop_request_worker_pool,
+    message_queue_create(test_free_worker_q),
+    message_queue_create(test_free_worker_hold),
+    init_request_worker_pool(1),
+    test_free_worker_dispatch("/wait", R1-W1),
+    thread_get_message(test_free_worker_q, started("/wait", Waiter), [timeout(10)]),
+    test_free_worker_dispatch("/quick", R2-W2),
+    thread_get_message(test_free_worker_q, started("/quick", Taker), [timeout(10)]),
+    assertion(Taker \== Waiter),
+    thread_send_message(test_free_worker_hold, go),
+    thread_get_message(test_free_worker_q, finished("/wait"), [timeout(10)]),
+    request_worker_pool:request_queue(Queue),
+    test_wait_until(aggregate_all(count, request_worker_pool:worker(Queue, _, _), 1)),
+    test_free_worker_dispatch("/quick", R3-W3),
+    thread_get_message(test_free_worker_q, started("/quick", _), [timeout(10)]),
+    forall(member(S, [R1, W1, R2, W2, R3, W3]), catch(close(S), _, true)).
+
+test(a_stand_in_is_registered_before_it_waits_for_work) :-
+    %% The worker entry must exist before add_stand_in returns; otherwise a
+    %% leave can briefly leave a one-worker pool with no registered worker.
+    stop_request_worker_pool,
+    message_queue_create(Q),
+    setup_call_cleanup(
+        request_worker_pool:add_stand_in(Q, Stand_In),
+        (   Stand_In = some(Q, Number),
+            atom_concat(worker_stand_in_, Number, Alias),
+            request_worker_pool:worker(Q, ThreadId, Alias),
+            assertion(nonvar(ThreadId)),
+            thread_send_message(Q, shutdown),
+            thread_join(ThreadId, _)
+        ),
+        (   forall(request_worker_pool:worker(Q, T, A),
+                   (   catch(thread_send_message(Q, shutdown), _, true),
+                       catch(thread_join(T, _), _, true),
+                       retractall(request_worker_pool:worker(Q, T, A)))),
+            retractall(request_worker_pool:active_stand_in(_)),
+            message_queue_destroy(Q)
+        )).
+
+test(a_worker_that_leaves_ends_without_an_error) :-
+    message_queue_create(Q),
+    message_queue_create(Done),
+    thread_create((   catch(worker_loop(Q), E, true),
+                      (   var(E) -> Result = ended ; Result = E ),
+                      thread_send_message(Done, Result)
+                  ), _, []),
+    thread_send_message(Q, leave),
+    thread_get_message(Done, Result, [timeout(10)]),
+    assertion(Result == ended),
+    message_queue_destroy(Q),
+    message_queue_destroy(Done).
+
+test(fewer_than_two_workers_gives_a_warning) :-
+    few_workers_warning(1, Warning),
+    assertion(sub_string(Warning, _, _, _, "TERMINUSDB_WORKER_POOL_SIZE")),
+    assertion(sub_string(Warning, _, _, _, "TERMINUSDB_SERVER_WORKERS")),
+    assertion(\+ few_workers_warning(2, _)).
+
+test(a_wait_outside_the_pool_has_no_stand_in) :-
+    stop_request_worker_pool,
+    while_waiting_for_a_server(X = done),
+    assertion(X == done),
+    assertion(\+ while_waiting_for_a_server(fail)),
+    catch(while_waiting_for_a_server(throw(test_error)), E, true),
+    assertion(E == test_error),
+    assertion(\+ request_worker_pool:worker(_, _, _)),
+    assertion(\+ request_worker_pool:active_stand_in(_)).
+
 test(dispatch_to_dead_worker_hangs) :-
     %% Confirm that dispatching to a dead worker's queue causes a hang.
     %% A dead worker's message queue still exists but nobody reads from it.
@@ -1838,18 +2050,56 @@ test(cleanup_worker_state_abolishes_private_tables) :-
 
 test(signal_worker_ready_sends_to_watchdog_queue) :-
     %% When the watchdog queue exists, signal_worker_ready(Queue) sends
-    %% a ready(Alias) message to it, looking up the alias from worker/3.
+    %% a ready(Alias) message to it, looking up the alias of the calling
+    %% thread from worker/3. It clears the busy flag of that worker first.
     message_queue_create(WQ),
     assertz(request_worker_pool:watchdog_queue(WQ)),
     message_queue_create(TestQ),
-    assertz(request_worker_pool:worker(TestQ, dummy_thread, test_signal_alias)),
+    thread_self(Self),
+    assertz(request_worker_pool:worker(TestQ, Self, test_signal_alias)),
+    assertz(request_worker_pool:worker_busy(test_signal_alias, 1234.0)),
     signal_worker_ready(TestQ),
     thread_get_message(WQ, ready(Alias), [timeout(5)]),
     assertion(Alias == test_signal_alias),
+    assertion(\+ request_worker_pool:worker_busy(test_signal_alias, _)),
     message_queue_destroy(WQ),
     message_queue_destroy(TestQ),
     retractall(request_worker_pool:watchdog_queue(WQ)),
     retractall(request_worker_pool:worker(TestQ, _, _)).
+
+test(signal_worker_ready_leaves_other_workers_alone) :-
+    %% The ordinary workers share a queue, so the alias must come from
+    %% the calling thread and not from the queue.
+    message_queue_create(WQ),
+    assertz(request_worker_pool:watchdog_queue(WQ)),
+    message_queue_create(TestQ),
+    thread_self(Self),
+    assertz(request_worker_pool:worker(TestQ, dummy_thread, test_other_alias)),
+    assertz(request_worker_pool:worker(TestQ, Self, test_own_alias)),
+    assertz(request_worker_pool:worker_busy(test_other_alias, 1234.0)),
+    signal_worker_ready(TestQ),
+    thread_get_message(WQ, ready(Alias), [timeout(5)]),
+    assertion(Alias == test_own_alias),
+    assertion(request_worker_pool:worker_busy(test_other_alias, _)),
+    message_queue_destroy(WQ),
+    message_queue_destroy(TestQ),
+    retractall(request_worker_pool:watchdog_queue(WQ)),
+    retractall(request_worker_pool:worker(TestQ, _, _)),
+    retractall(request_worker_pool:worker_busy(test_other_alias, _)).
+
+test(watchdog_ready_message_does_not_clear_a_busy_flag) :-
+    %% A worker clears its own flag. A ready message that the watchdog
+    %% reads late must not clear the flag of the request taken next.
+    retractall(request_worker_pool:worker_busy(_, _)),
+    message_queue_create(WQ),
+    assertz(request_worker_pool:worker_busy(test_late_ready_alias, 1234.0)),
+    thread_create(request_worker_pool:watchdog_loop(WQ), T, [detached(false)]),
+    thread_send_message(WQ, ready(test_late_ready_alias)),
+    thread_send_message(WQ, stop),
+    thread_join(T, _),
+    assertion(request_worker_pool:worker_busy(test_late_ready_alias, _)),
+    retractall(request_worker_pool:worker_busy(_, _)),
+    message_queue_destroy(WQ).
 
 test(signal_worker_ready_noop_without_watchdog) :-
     %% When no watchdog queue is registered, signal_worker_ready
@@ -1859,20 +2109,38 @@ test(signal_worker_ready_noop_without_watchdog) :-
     signal_worker_ready(TestQ),
     message_queue_destroy(TestQ).
 
-test(mark_worker_busy_records_dispatch_time) :-
-    %% mark_worker_busy records the current time for a worker.
-    retractall(request_worker_pool:worker(_, _, _)),
+test(mark_worker_busy_records_start_time) :-
+    %% mark_worker_busy records the current time for the worker that
+    %% calls it, and for no other worker of the same queue.
+    stop_request_worker_pool,
     retractall(request_worker_pool:worker_busy(_, _)),
     message_queue_create(Q),
-    assertz(request_worker_pool:worker(Q, dummy_thread, test_busy_alias)),
+    assertz(request_worker_pool:request_queue(Q)),
+    thread_self(Self),
+    assertz(request_worker_pool:worker(Q, dummy_thread, test_idle_alias)),
+    assertz(request_worker_pool:worker(Q, Self, test_busy_alias)),
     get_time(Before),
     mark_worker_busy(Q),
     get_time(After),
     request_worker_pool:worker_busy(test_busy_alias, Time),
     assertion(Time >= Before),
     assertion(Time =< After),
+    assertion(\+ request_worker_pool:worker_busy(test_idle_alias, _)),
     retractall(request_worker_pool:worker(_, _, _)),
+    retractall(request_worker_pool:request_queue(_)),
     retractall(request_worker_pool:worker_busy(_, _)),
+    message_queue_destroy(Q).
+
+test(mark_worker_busy_leaves_the_indexer_worker_unmarked) :-
+    %% A queue that is not the request queue belongs to the indexer.
+    stop_request_worker_pool,
+    retractall(request_worker_pool:worker_busy(_, _)),
+    message_queue_create(Q),
+    thread_self(Self),
+    assertz(request_worker_pool:worker(Q, Self, test_indexer_alias)),
+    mark_worker_busy(Q),
+    assertion(\+ request_worker_pool:worker_busy(_, _)),
+    retractall(request_worker_pool:worker(_, _, _)),
     message_queue_destroy(Q).
 
 test(mark_worker_ready_clears_busy_flag) :-
@@ -2429,18 +2697,61 @@ test(saved_request_cleanup_tolerates_unbound_id,
     retractall_saved_request_for_request(_Unbound),
     assertion(json_log:saved_request(req_a, _, _, _, _)).
 
-test(init_creates_indexer_worker_outside_round_robin) :-
+test(init_creates_indexer_worker_outside_request_queue) :-
     stop_request_worker_pool,
     init_request_worker_pool(2),
-    findall(Q, request_worker_pool:round_robin_queue(Q), Ordinary),
-    assertion(length(Ordinary, 2)),
+    findall(Q, request_worker_pool:request_queue(Q), Queues),
+    assertion(length(Queues, 1)),
+    Queues = [RequestQ],
+    findall(A, request_worker_pool:worker(RequestQ, _, A), Ordinary),
+    assertion(Ordinary == [worker_1, worker_2]),
     indexer_queue(IndexerQ),
     request_worker_pool:worker(IndexerQ, IndexerT, indexer_worker_1),
     catch(thread_property(IndexerT, status(S)), _, S = not_found),
     assertion(S == running),
-    assertion(\+ memberchk(IndexerQ, Ordinary)),
-    assertion(\+ request_worker_pool:round_robin_queue(IndexerQ)),
+    assertion(IndexerQ \== RequestQ),
+    assertion(\+ request_worker_pool:request_queue(IndexerQ)),
     stop_request_worker_pool.
+
+test(a_request_goes_to_a_free_worker,
+     [cleanup((catch(thread_send_message(test_free_worker_hold, go), _, true),
+               stop_request_worker_pool,
+               catch(message_queue_destroy(test_free_worker_q), _, true),
+               catch(message_queue_destroy(test_free_worker_hold), _, true)))]) :-
+    %% One worker of two is held by a request that does not end. Every
+    %% later request must be answered by the other worker: none may wait
+    %% behind the busy one. With a queue for each worker, filled in turn,
+    %% every second request waited here.
+    stop_request_worker_pool,
+    message_queue_create(test_free_worker_q),
+    message_queue_create(test_free_worker_hold),
+    init_request_worker_pool(2),
+    test_free_worker_dispatch("/hold", HoldPipe),
+    thread_get_message(test_free_worker_q, started("/hold", Holder), [timeout(10)]),
+    request_worker_pool:worker(_, Holder, HolderAlias),
+    findall(Taker-Pipe,
+            (   between(1, 6, _),
+                test_free_worker_dispatch("/quick", Pipe),
+                (   thread_get_message(test_free_worker_q, started("/quick", Taker), [timeout(10)])
+                ->  true
+                ;   Taker = nobody
+                )
+            ),
+            Taken),
+    pairs_keys_values(Taken, Takers, Pipes),
+    sort(Takers, Distinct),
+    assertion(Distinct = [_]),
+    assertion(\+ memberchk(nobody, Takers)),
+    assertion(\+ memberchk(Holder, Takers)),
+    %% The held worker is still marked busy, and the pool counts it.
+    assertion(request_worker_pool:worker_busy(HolderAlias, _)),
+    worker_pool_stats(Stats),
+    get_dict(total, Stats, Total),
+    assertion(Total == 2),
+    thread_send_message(test_free_worker_hold, go),
+    thread_get_message(test_free_worker_q, finished("/hold"), [timeout(10)]),
+    forall(member(S-_, [HoldPipe|Pipes]), catch(close(S), _, true)),
+    forall(member(_-S, [HoldPipe|Pipes]), catch(close(S), _, true)).
 
 test(enqueue_pipe_work_delivers_exact_term) :-
     message_queue_create(Q),
@@ -2465,28 +2776,40 @@ test(dispatch_indexer_request_does_not_mark_busy) :-
     assertion(\+ request_worker_pool:worker_busy(indexer_worker_1, _)),
     stop_request_worker_pool.
 
-test(dispatch_request_marks_busy_on_ordinary_workers_only) :-
-    %% No watchdog in this hand-built pool, so the busy mark persists
-    %% instead of racing signal_worker_ready's drain.
+test(a_worker_is_busy_from_taking_a_request_until_it_has_finished,
+     [cleanup((catch(thread_send_message(test_free_worker_hold, go), _, true),
+               stop_request_worker_pool,
+               catch(message_queue_destroy(test_free_worker_q), _, true),
+               catch(message_queue_destroy(test_free_worker_hold), _, true)))]) :-
+    %% The ordinary worker marks itself busy while it holds a request;
+    %% the indexer worker is never marked. A hand-built pool, so that
+    %% no watchdog runs.
     stop_request_worker_pool,
     retractall(request_worker_pool:worker_busy(_, _)),
+    message_queue_create(test_free_worker_q),
+    message_queue_create(test_free_worker_hold),
     message_queue_create(Q),
     thread_create(worker_loop(Q), T,
-                  [detached(false), alias(test_rr_worker)]),
-    assertz(request_worker_pool:round_robin_queue(Q)),
-    assertz(request_worker_pool:worker(Q, T, test_rr_worker)),
+                  [detached(false), alias(test_shared_worker)]),
+    assertz(request_worker_pool:request_queue(Q)),
+    assertz(request_worker_pool:worker(Q, T, test_shared_worker)),
     message_queue_create(IQ),
     thread_create(worker_loop(IQ), IT,
                   [detached(false), alias(test_idx_alias)]),
     assertz(request_worker_pool:indexer_queue(IQ)),
     assertz(request_worker_pool:worker(IQ, IT, indexer_worker_1)),
-    with_quiet_user_error(
-        (   dispatch_request(_{method:"GET"}, mod, handler, 9998, 9999, false),
-            sleep(0.2)
-        )),
-    assertion(request_worker_pool:worker_busy(test_rr_worker, _)),
+    assertion(\+ request_worker_pool:worker_busy(_, _)),
+    test_free_worker_dispatch("/hold", Read-Write),
+    thread_get_message(test_free_worker_q, started("/hold", _), [timeout(10)]),
+    assertion(request_worker_pool:worker_busy(test_shared_worker, _)),
     assertion(\+ request_worker_pool:worker_busy(indexer_worker_1, _)),
-    stop_request_worker_pool.
+    thread_send_message(test_free_worker_hold, go),
+    thread_get_message(test_free_worker_q, finished("/hold"), [timeout(10)]),
+    %% The flag goes when the worker has cleaned up, shortly after the
+    %% handler has returned.
+    test_wait_until(\+ request_worker_pool:worker_busy(test_shared_worker, _)),
+    catch(close(Read), _, true),
+    catch(close(Write), _, true).
 
 test(dispatch_indexer_request_fails_loud_without_pool,
      [throws(error(no_indexer_worker_available, _))]) :-
@@ -2498,13 +2821,56 @@ test(stop_request_worker_pool_is_idempotent) :-
     stop_request_worker_pool,
     init_request_worker_pool(1),
     stop_request_worker_pool,
-    assertion(\+ request_worker_pool:round_robin_queue(_)),
+    assertion(\+ request_worker_pool:request_queue(_)),
     assertion(\+ request_worker_pool:indexer_queue(_)),
     assertion(\+ request_worker_pool:worker(_, _, _)),
     assertion(\+ request_worker_pool:watchdog_running),
+    assertion(\+ request_worker_pool:stand_in_number(_)),
+    assertion(\+ request_worker_pool:active_stand_in(_)),
     stop_request_worker_pool.
 
 :- end_tests(request_worker_pool).
+
+%% Test handler for the tests of the shared request queue. It says which
+%% worker took the request, and a request for "/hold" then waits until
+%% the test lets it go.
+test_free_worker_probe(Request, Response) :-
+    thread_self(Self),
+    get_dict(path, Request, Path),
+    thread_send_message(test_free_worker_q, started(Path, Self)),
+    (   Path == "/hold"
+    ->  thread_get_message(test_free_worker_hold, go, [timeout(60)]),
+        thread_send_message(test_free_worker_q, finished(Path))
+    ;   Path == "/wait"
+    ->  while_waiting_for_a_server(
+            thread_get_message(test_free_worker_hold, go, [timeout(60)])),
+        thread_send_message(test_free_worker_q, finished(Path))
+    ;   true
+    ),
+    Response = _{status: 200, body: "{}", headers: _{}}.
+
+%% test_free_worker_dispatch(+Path, -Pipe) is det.
+%%
+%%  Dispatch a request without a body to test_free_worker_probe, as the
+%%  server does. Pipe is Read-Write, for the caller to close.
+test_free_worker_dispatch(Path, Read-Write) :-
+    pipe(Read, Write),
+    stream_property(Write, file_no(OutFd)),
+    dispatch_request(_{method:"GET", path:Path, headers:_{}},
+                     request_worker_pool, test_free_worker_probe,
+                     -1, OutFd, false).
+
+%% test_wait_until(:Goal) is semidet.
+%%
+%%  True when Goal becomes true within five seconds.
+test_wait_until(Goal) :-
+    between(1, 500, _),
+    (   call(Goal)
+    ->  true
+    ;   sleep(0.01),
+        fail
+    ),
+    !.
 
 %% Test handler for pipe_registration_visible_during_request: records
 %% whether this thread's active_pipe entry is visible mid-request.

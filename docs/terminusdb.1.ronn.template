@@ -77,7 +77,10 @@ For example:
 
   * `TERMINUSDB_SERVER_WORKERS`:
   Set the number of worker threads to use for `terminusdb serve`.
-  Default is `8`.
+  Rust request workers use `TERMINUSDB_WORKER_POOL_SIZE` when it is set, and this variable otherwise. Default is `16` for request workers under the Rust backend; the SWI backend and elaboration workers default to the number of CPUs. Use at least 2 request workers: with fewer the Rust request worker pool logs a warning, because one request that does not wait for another server then stops every other request.
+
+  * `TERMINUSDB_WORKER_POOL_SIZE`:
+  Set the number of request workers under the Rust backend. Overrides `TERMINUSDB_SERVER_WORKERS`. Default is `16`.
 
   * `TERMINUSDB_SERVER_MAX_TRANSACTION_RETRIES`:
   Set the transaction retry count. Default is `3`.

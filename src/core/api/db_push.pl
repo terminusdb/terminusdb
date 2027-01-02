@@ -6,6 +6,7 @@
           ]).
 
 :- use_module(core(util)).
+:- use_module(core(util/network_wait)).
 :- use_module(core(query)).
 :- use_module(core(transaction)).
 :- use_module(core(account)).
@@ -236,6 +237,10 @@ remote_tus_url(URL, TUS_URL) :-
 
 % NOTE: What do we do with the remote branch? How do we send it?
 authorized_push(Authorization, Remote_URL, Payload) :-
+    while_waiting_for_a_server(
+        push_payload(Authorization, Remote_URL, Payload)).
+
+push_payload(Authorization, Remote_URL, Payload) :-
     terminusdb_version(Version),
     authorization_options(Authorization,
                           [request_header('TerminusDB-Version'=Version)],

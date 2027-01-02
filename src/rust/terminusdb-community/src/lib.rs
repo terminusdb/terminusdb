@@ -19,6 +19,7 @@ mod list_links;
 mod path;
 mod prefix;
 mod schema;
+mod sent_text;
 mod template;
 mod types;
 mod value;
@@ -252,6 +253,7 @@ pub fn install() {
     embedding::register();
     inference::register();
     jwt::register();
+    sent_text::register();
     terminusdb_webserver::install();
 }
 
