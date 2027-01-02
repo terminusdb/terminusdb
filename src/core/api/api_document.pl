@@ -441,6 +441,32 @@ api_document_exists(schema, Transaction, Id) :-
 api_document_exists(instance, Transaction, Id) :-
     document_exists(Transaction, Id).
 
+% The answers for one id and for format=ids can show a document that has no type, as long as
+% they keep the identifiers.
+shown_document_exists(instance, Transaction, Config, Id) :-
+    \+ strip_identifiers(Config),
+    !,
+    untyped_document_exists(Transaction, Id).
+shown_document_exists(Graph_Type, Transaction, _Config, Id) :-
+    api_document_exists(Graph_Type, Transaction, Id).
+
+% A listing by ids leaves the missing documents out. They are found before the first byte is
+% written, because after it there is no place for an error.
+:- meta_predicate existing_documents(1, +, -).
+existing_documents(Exists, Ids, Existing) :-
+    include(Exists, Ids, Existing),
+    die_if((   Existing = [],
+               Ids \= []),
+           error(documents_not_found(Ids), _)).
+
+:- meta_predicate existing_selected_documents(1, +, ?, +, -).
+existing_selected_documents(Exists, Id, Ids, Query, Existing) :-
+    (   ground(Ids),
+        var(Id),
+        var(Query)
+    ->  existing_documents(Exists, Ids, Existing)
+    ;   Existing = Ids).
+
 api_print_document(Graph_Type, Transaction, Id, Config) :-
     api_print_document(Graph_Type, Transaction, Id, Config, started(true)).
 api_print_document(instance, Transaction, Id, Config, Stream_Started) :-
@@ -2466,10 +2492,11 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type,
         )
     ;   true
     ),
-    embedding_document_types(Transaction, Graph_Type, Id, Ids, Type, Query,
+    existing_selected_documents(api_document_exists(Graph_Type, Transaction), Id, Ids, Query, Existing),
+    embedding_document_types(Transaction, Graph_Type, Id, Existing, Type, Query,
                              DocTypes),
     list_to_set(DocTypes, _UniqueTypes),
-    format_read_documents(embedding, Transaction, Graph_Type, Id, Ids, Type,
+    format_read_documents(embedding, Transaction, Graph_Type, Id, Existing, Type,
                         Query, ConfigWithSystem, Actual_Data_Version).
 
 % Markdown selector — uses json2markdown directly, no embedding pipeline needed
@@ -2484,11 +2511,12 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type,
                             Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version,
                 Transaction),
-    embedding_document_types(Transaction, Graph_Type, Id, Ids, Type, Query,
+    existing_selected_documents(api_document_exists(Graph_Type, Transaction), Id, Ids, Query, Existing),
+    embedding_document_types(Transaction, Graph_Type, Id, Existing, Type, Query,
                              DocTypes),
     list_to_set(DocTypes, _UniqueTypes),
     put_dict(system_db, Config, System_DB, ConfigWithSystem),
-    format_read_documents(markdown, Transaction, Graph_Type, Id, Ids, Type,
+    format_read_documents(markdown, Transaction, Graph_Type, Id, Existing, Type,
                         Query, ConfigWithSystem, Actual_Data_Version).
 
 % ids format — stream the matching document ids instead of the documents
@@ -2497,10 +2525,11 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type, Que
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
+    existing_selected_documents(shown_document_exists(Graph_Type, Transaction, Config), Id, Ids, Query, Existing),
     get_dict(as_list, Config, As_List),
     call(Initial_Goal, As_List),
     json_stream_start(Config, Stream_Started),
-    api_print_document_ids(Graph_Type, Transaction, Id, Ids, Type, Query, Config, Stream_Started),
+    api_print_document_ids(Graph_Type, Transaction, Id, Existing, Type, Query, Config, Stream_Started),
     json_stream_end(Config).
 :- meta_predicate api_read_document_selector(+,+,+,+,+,+,+,+,+,+,+,1).
 api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type, Query, Config, Requested_Data_Version, Actual_Data_Version, _Initial_Goal) :-
@@ -2509,7 +2538,8 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, Ids, Type, Que
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
-    format_read_documents(Format, Transaction, Graph_Type, Id, Ids, Type, Query, Config, Actual_Data_Version).
+    existing_selected_documents(api_document_exists(Graph_Type, Transaction), Id, Ids, Query, Existing),
+    format_read_documents(Format, Transaction, Graph_Type, Id, Existing, Type, Query, Config, Actual_Data_Version).
 api_read_document_selector(System_DB, Auth, Path, Graph_Type, _Id, _Ids, Type, Query, Config, Requested_Data_Version, Actual_Data_Version, Initial_Goal) :-
     nonvar(Query),
     !,
@@ -2561,7 +2591,7 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, Id, _Ids, _Type, _
         ),
         json_stream_end(Config)
     ;   % Non-as_list mode: standard 404 on missing document
-        do_or_die(api_document_exists(Graph_Type, Transaction, Id),
+        do_or_die(shown_document_exists(Graph_Type, Transaction, Config, Id),
                   error(document_not_found(Id), _)),
         % Write Link header if schema @context has a string URI
         (   catch(
@@ -2585,13 +2615,12 @@ api_read_document_selector(System_DB, Auth, Path, Graph_Type, _Id, Ids, _Type, _
     !,
     resolve_descriptor_auth(read, System_DB, Auth, Path, Graph_Type, Descriptor),
     before_read(Descriptor, Requested_Data_Version, Actual_Data_Version, Transaction),
-    do_or_die(api_document_exists(Graph_Type, Transaction, Id),
-              error(document_not_found(Id), _)),
+    existing_documents(api_document_exists(Graph_Type, Transaction), Ids, Existing),
     get_dict(as_list, Config, As_List),
     call(Initial_Goal, As_List),
     json_stream_start(Config, Stream_Started),
 
-    api_print_documents_by_id(Graph_Type, Transaction, Config, Ids, Stream_Started),
+    api_print_documents_by_id(Graph_Type, Transaction, Config, Existing, Stream_Started),
 
     json_stream_end(Config).
 api_read_document_selector(System_DB, Auth, Path, Graph_Type, _Id, _Ids, Type, _Query, Config, Requested_Data_Version, Actual_Data_Version, Initial_Goal) :-

@@ -112,8 +112,16 @@ handle_graphql_request(System_DB, Auth, Method, Path_Atom, Input_Stream, Respons
     (   Path == ""
     ->  throw(error(no_graphql_path_given, _))
     ;   (   resolve_absolute_string_descriptor(Path, Desc)
-        ->  do_or_die(open_descriptor(Desc, Transaction),
-                      error(unresolvable_absolute_descriptor(Desc), _))
+        ->  (   catch(open_descriptor(Desc, Transaction),
+                      Error,
+                      (   memberchk(Error, [error(branch_does_not_exist(_), _),
+                                            error(commit_does_not_exist(_), _)])
+                      ->  fail
+                      ;   throw(Error)))
+            ->  true
+            ;   check_descriptor_auth(System_DB, Desc, '@schema':'Action/instance_read_access', Auth),
+                throw(error(unresolvable_absolute_descriptor(Desc), _))
+            )
         ;   throw(error(invalid_absolute_path(Path), _))
         ),
         resolve_graphql_dbs(System_DB, Auth, Desc, Transaction, Commit_DB, Meta_DB),

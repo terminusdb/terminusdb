@@ -23,6 +23,7 @@
 :- use_module(library(lists)).
 :- use_module(library(apply)).
 :- use_module(library(yall)).
+:- use_module(library(error), [must_be/2]).
 
 :- multifile user:portray/1.
 user:portray(turtle_utils:open_string(_, Stream)) :-
@@ -37,9 +38,8 @@ update_turtle_graph(Context,TTL) :-
     ->  true
     ;   throw(error(unknown_graph(Context.write_graph), _))),
 
-    coerce_literal_string(TTL, TTLS),
     setup_call_cleanup(
-        open_string(TTLS, TTLStream),
+        open_turtle_string(TTL, TTLStream),
         update_turtle_graph_(Context, Graph, TTLStream,_),
         close(TTLStream)
     ).
@@ -99,13 +99,19 @@ insert_turtle_graph(Context,TTL) :-
         atom_string(Blank_Node_Prefix, Blank_Node_Prefix_String)
     ),
 
-    coerce_literal_string(TTL, TTLS),
     setup_call_cleanup(
-        open_string(TTLS, TTLStream),
+        open_turtle_string(TTL, TTLStream),
         insert_turtle_graph_(Context, Graph, TTLStream, Blank_Node_Prefix, _),
         close(TTLStream)
     ),
     reset_normalise_warning.
+
+% The parser takes a text of one character for an empty one unless something follows it.
+open_turtle_string(TTL, Stream) :-
+    coerce_literal_string(TTL, String),
+    must_be(string, String),
+    string_concat(String, " ", Terminated),
+    open_string(Terminated, Stream).
 
 add_all_turtle_triples(Graph,Triples,_Resource) :-
     forall(member(T, Triples),

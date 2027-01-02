@@ -30,6 +30,8 @@ add_remote(SystemDB, Auth, Path, Remote_Name, Remote_Location) :-
     check_descriptor_auth(SystemDB, Descriptor,
                           '@schema':'Action/meta_write_access', Auth),
 
+    error_on_empty_remote(Remote_Name, Remote_Location),
+
     do_or_die(
         create_context(Descriptor, Context),
         error(unresolvable_descriptor(Descriptor),_)),
@@ -45,6 +47,12 @@ add_remote(SystemDB, Auth, Path, Remote_Name, Remote_Location) :-
         insert_remote_repository(Context, Remote_Name, Remote_Path, _),
         _
     ).
+
+error_on_empty_remote(Remote_Name, Remote_Location) :-
+    die_if(text_to_string(Remote_Name, ""),
+           error(invalid_remote_name(Remote_Name), _)),
+    die_if(text_to_string(Remote_Location, ""),
+           error(bad_parameter_type(remote_location, non_empty_string, Remote_Location), _)).
 
 remove_remote(SystemDB, Auth, Path, Remote_Name) :-
     atomic_list_concat([Path, '/_meta'], Repo_Path),
@@ -89,6 +97,8 @@ update_remote(SystemDB, Auth, Path, Remote_Name, Remote_Location) :-
     do_or_die(
         create_context(Descriptor, Context),
         error(unresolvable_target_descriptor(Descriptor),_)),
+
+    error_on_empty_remote(Remote_Name, Remote_Location),
 
     do_or_die(
         has_remote_repository(Context, Remote_Name),

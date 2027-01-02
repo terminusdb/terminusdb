@@ -140,7 +140,10 @@ api_diff(System_DB, Auth, Before, After, Diff, Options) :-
     do_or_die((ground(Before),
                ground(After)),
               error(unground_patch, _)),
-    do_or_die(simple_diff(Before,After,Diff,Options),
+    % A number is the same number with and without its wire tag, and only the bare one can be answered.
+    strip_wire_hints(Before, Bare_Before),
+    strip_wire_hints(After, Bare_After),
+    do_or_die(simple_diff(Bare_Before,Bare_After,Diff,Options),
               error(unable_to_diff_documents, _)).
 
 coerce_to_commit(Branch_Descriptor, Commit_Or_Version, Commit_Id) :-
@@ -201,14 +204,15 @@ api_diff_id(System_DB, Auth, Path, Before_Version, After_Version, Doc_Id, Diff, 
     ;   (   document_from_commit(Branch_Descriptor, After_Commit_Id, Doc_Id, After, _, [], _, Options)
         ->  Diff = json{ '@op' : "Insert",
                          '@insert' : After }
-        ;   fail)
+        ;   throw(error(document_not_found(Doc_Id), _)))
     ).
 
 api_diff_id_document(System_DB, Auth, Path, Before_Version, After_Document, Doc_Id, Diff, Options) :-
     resolve_descriptor_auth(read, System_DB, Auth, Path, instance, Branch_Descriptor),
     coerce_to_commit(Branch_Descriptor, Before_Version, Before_Commit_Id),
 
-    document_from_commit(Branch_Descriptor, Before_Commit_Id, Doc_Id, Before, Transaction, [], _, Options),
+    do_or_die(document_from_commit(Branch_Descriptor, Before_Commit_Id, Doc_Id, Before, Transaction, [], _, Options),
+              error(document_not_found(Doc_Id), _)),
 
     normalize_document(Transaction, After_Document, Normal_Document),
     do_or_die(simple_diff(Before,Normal_Document,Diff,Options),

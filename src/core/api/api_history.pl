@@ -1,6 +1,7 @@
 :- module(api_history, [
               api_document_history/6,
-              api_document_history_streaming/5
+              api_document_history_streaming/3,
+              history_descriptor/4
           ]).
 
 :- use_module(core(document/history)).
@@ -12,7 +13,7 @@
 :- use_module(library(lists), [append/2]).
 :- use_module(library(json), [json_write_dict/3]).
 
-api_document_history(System_DB, Auth, Path, Id, Response, Options) :-
+history_descriptor(System_DB, Auth, Path, Descriptor) :-
     do_or_die(
         resolve_absolute_string_descriptor(Path,Descriptor),
         error(invalid_absolute_path(Path),_)),
@@ -21,7 +22,10 @@ api_document_history(System_DB, Auth, Path, Id, Response, Options) :-
         branch_descriptor{} :< Descriptor,
         error(not_a_branch_descriptor(Descriptor), _)),
 
-    check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/commit_read_access', Auth),
+    check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/commit_read_access', Auth).
+
+api_document_history(System_DB, Auth, Path, Id, Response, Options) :-
+    history_descriptor(System_DB, Auth, Path, Descriptor),
 
     (   option(created(false), Options),
         option(updated(false), Options)
@@ -90,17 +94,7 @@ stream_history_entry(Entry) :-
     nl,
     flush_output.
 
-api_document_history_streaming(System_DB, Auth, Path, Id, Options) :-
-    do_or_die(
-        resolve_absolute_string_descriptor(Path, Descriptor),
-        error(invalid_absolute_path(Path), _)),
-
-    do_or_die(
-        branch_descriptor{} :< Descriptor,
-        error(not_a_branch_descriptor(Descriptor), _)),
-
-    check_descriptor_auth(System_DB, Descriptor, '@schema':'Action/commit_read_access', Auth),
-
+api_document_history_streaming(Descriptor, Id, Options) :-
     build_history_options(Options, History_Options),
     Enrichment_Options = History_Options,
     document_history_entries(Descriptor, Id, api_history:stream_history_entry, Enrichment_Options, History_Options).

@@ -292,6 +292,10 @@ assert_write_access(Context) :-
     DB = (Context.system),
     assert_auth_action_scope(DB, Auth, '@schema':'Action/manage_capabilities', system).
 assert_write_access(Context) :-
+    commit_descriptor{} :< Context.default_collection,
+    !,
+    refuse_commit_write(Context.system, Context.authorization, Context.default_collection).
+assert_write_access(Context) :-
     throw(error(write_access_malformed_context(Context))).
 
 /* Associated with the resource pre-pass checking */
@@ -342,8 +346,17 @@ assert_write_access(System, Auth, Collection, _Filter) :-
     system_descriptor{} :< Collection,
     !,
     assert_auth_action_scope(System, Auth, '@schema':'Action/manage_capabilities', system).
+assert_write_access(System, Auth, Collection, _Filter) :-
+    commit_descriptor{} :< Collection,
+    !,
+    refuse_commit_write(System, Auth, Collection).
 assert_write_access(_System, _Auth, Collection, _Filter) :-
     throw(error(write_access_malformed_collection(Collection))).
+
+% Only a user who may write to the data product learns that the commit is there.
+refuse_commit_write(System, Auth, Descriptor) :-
+    check_descriptor_auth(System, Descriptor, '@schema':'Action/instance_write_access', Auth),
+    throw(error(immutable_graph_update(Descriptor), _)).
 
 auth_instance_write_access(System, Auth, Transaction) :-
     Descriptor = (Transaction.descriptor),

@@ -508,6 +508,25 @@ api_global_error_jsonld(error(branch_does_not_exist(Descriptor), _), Type, JSON)
              'api:error' : _{ '@type' : "api:UnresolvableAbsoluteDescriptor",
                               'api:absolute_descriptor' : Path}
             }.
+api_global_error_jsonld(error(documents_not_found(Ids), _), Type, JSON) :-
+    error_type(Type, Type_Displayed),
+    format(string(Msg), "Documents not found: ~q", [Ids]),
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : "api:not_found",
+             'api:error' : _{ '@type' : 'api:DocumentNotFound',
+                              'api:document_ids' : Ids },
+             'api:message' : Msg
+            }.
+api_global_error_jsonld(error(no_remote_authorization, _), Type, JSON) :-
+    error_type(Type, Type_Displayed),
+    Msg = "No remote authorization supplied: the request has no Authorization-Remote header",
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : 'api:failure',
+             'api:error' : _{ '@type' : 'api:AuthorizationError'},
+             'api:message' : Msg
+            }.
+api_global_error_jsonld(error(immutable_graph_update(Descriptor), _), Type, JSON) :-
+    write_at_commit_error_jsonld(Descriptor, Type, JSON).
 api_global_error_jsonld(error(not_a_valid_commit_or_branch(Ref),_), Type, JSON) :-
     error_type(Type, Type_Displayed),
     format(string(Msg), "The specified commit or branch ~q is not valid.", [Ref]),
@@ -653,6 +672,19 @@ api_global_error_jsonld(error(unexpected_descriptor_type(Descriptor, Desc_Type),
              'api:message' : Msg
             }.
 
+write_at_commit_error_jsonld(Descriptor, Type, JSON) :-
+    commit_descriptor{} :< Descriptor,
+    error_type(Type, Type_Displayed),
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.", [Path]),
+    JSON = _{'@type' : Type_Displayed,
+             'api:status' : "api:failure",
+             'api:error' : _{ '@type' : 'api:DocumentAccessImpossible',
+                              'api:resource_path' : Path,
+                              'api:access_type' : write },
+             'api:message' : Msg
+            }.
+
 :- multifile api_error_jsonld_/3.
 
 % Prefix management errors
@@ -697,6 +729,14 @@ api_error_jsonld_(prefix, error(schema_not_initialized, _), JSON) :-
              'api:status' : 'api:failure',
              'api:error' : _{'@type' : 'api:SchemaNotInitialized'},
              'api:message' : "Schema not initialized. Cannot manage prefixes without an initialized schema."}.
+
+api_error_jsonld_(prefix, error(unresolvable_prefix_path(Path, Prefix_Name), _), JSON) :-
+    format(string(Msg), "There is no data product at ~q to hold the prefix ~q. The name of a prefix can not contain a slash.", [Path, Prefix_Name]),
+    JSON = _{'@type' : 'api:PrefixErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:UnresolvableAbsoluteDescriptor',
+                             'api:absolute_descriptor' : Path},
+             'api:message' : Msg}.
 
 %% DB Exists
 api_error_jsonld_(check_db, error(bad_parameter_value(Param, Expected_Value, Value), _), JSON) :-
@@ -836,9 +876,25 @@ api_error_jsonld_(triples,error(invalid_graph_descriptor(Path), _), JSON) :-
              'api:error' : _{'@type' : 'api:BadAbsoluteGraphDescriptor',
                              'api:absolute_graph_descriptor' : Path},
              'api:message' : Msg}.
-api_error_jsonld_(triples,error(unknown_graph(Graph_Descriptor), _), JSON) :-
-    resolve_absolute_string_graph_descriptor(Path, Graph_Descriptor),
-    format(string(Msg), "Invalid graph descriptor (this graph may not exist): ~q", [Graph_Descriptor]),
+api_error_jsonld_(triples,error(unknown_graph_type(Path, Graph_Type), _), JSON) :-
+    format(string(Msg), "Unknown graph type ~q in ~q. The type of a graph is instance or schema.", [Graph_Type, Path]),
+    JSON = _{'@type' : 'api:TriplesErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{'@type' : 'api:BadAbsoluteGraphDescriptor',
+                             'api:absolute_graph_descriptor' : Path},
+             'api:message' : Msg}.
+api_error_jsonld_(triples,error(syntax_error(What), Context), JSON) :-
+    format(string(Reason), "~w", [What]),
+    turtle_error_jsonld(Reason, Context, JSON).
+api_error_jsonld_(triples,error(existence_error(turtle_prefix, Prefix), Context), JSON) :-
+    format(string(Reason), "The prefix ~q is not declared", [Prefix]),
+    turtle_error_jsonld(Reason, Context, JSON).
+api_error_jsonld_(triples,error(unknown_graph(Graph), _), JSON) :-
+    (   is_dict(Graph)
+    ->  resolve_absolute_string_graph_descriptor(Path, Graph)
+    ;   Path = Graph
+    ),
+    format(string(Msg), "Invalid graph descriptor (this graph may not exist): ~q", [Path]),
     JSON = _{'@type' : 'api:TriplesErrorResponse',
              'api:status' : 'api:not_found',
              'api:error' : _{'@type' : 'api:UnresolvableAbsoluteGraphDescriptor',
@@ -851,6 +907,24 @@ api_error_jsonld_(triples,error(schema_check_failure([Witness|_]), _), JSON) :-
              'api:error' : _{'@type' : 'api:SchemaValidationError',
                              'api:witness' : Witness},
              'api:message' : Msg}.
+api_error_jsonld_(frame,error(class_not_found(Class),_), JSON) :-
+    format(string(Msg), "Type not found in the schema: ~q", [Class]),
+    JSON = _{'@type' : 'api:FrameErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:TypeNotFound',
+                              'api:type' : Class},
+             'api:message' : Msg
+            }.
+api_error_jsonld_(frame,error(bad_parameter_value(Param, Known_Values, Value),_), JSON) :-
+    format(string(Msg), "Expected parameter '~s' to have one of the values ~q but found: ~q", [Param, Known_Values, Value]),
+    JSON = _{'@type' : 'api:FrameErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : _{ '@type' : 'api:BadParameterValue',
+                              'api:parameter' : Param,
+                              'api:expected_value' : Known_Values,
+                              'api:value' : Value},
+             'api:message' : Msg
+            }.
 api_error_jsonld_(frame,error(instance_uri_has_unknown_prefix(K),_), JSON) :-
     format(string(Msg), "Instance uri has unknown prefix: ~q", [K]),
     term_string(K, Key),
@@ -1049,13 +1123,6 @@ api_error_jsonld_(woql,error(query_has_no_viable_mode,_), JSON) :-
              'api:error' : _{ '@type' : 'api:NoViableMode' },
              'api:message' : Msg
             }.
-api_error_jsonld_(clone,error(no_remote_authorization,_),JSON) :-
-    format(string(Msg), "No remote authorization supplied", []),
-    JSON = _{'@type' : 'api:CloneErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:AuthorizationError'},
-             'api:message' : Msg
-            }.
 api_error_jsonld_(clone,error(database_already_exists(Organization_Name, Database_Name),_), JSON) :-
     JSON = _{'@type' : 'api:CloneErrorResponse',
              'api:status' : 'api:failure',
@@ -1069,13 +1136,6 @@ api_error_jsonld_(clone,error(database_in_inconsistent_state,_), JSON) :-
              'api:status' : 'api:failure',
              'api:error' : _{'@type' : 'api:DatabaseInInconsistentState'},
              'api:message' : 'Database is in an inconsistent state. Partial creation has taken pla.e, but server could not finalize the database.'
-            }.
-api_error_jsonld_(fetch,error(no_remote_authorization,_),JSON) :-
-    format(string(Msg), "No remote authorization supplied", []),
-    JSON = _{'@type' : 'api:FetchErrorResponse',
-             'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:AuthorizationError'},
-             'api:message' : Msg
             }.
 api_error_jsonld_(fetch,error(unresolvable_collection(Descriptor),_), JSON) :-
     resolve_absolute_string_descriptor(Path, Descriptor),
@@ -1103,6 +1163,22 @@ api_error_jsonld_(fetch,error(fetch_requires_repository(Descriptor), _), JSON) :
              'api:message' : Msg,
              'api:error' : _{ '@type' : "api:UnknownRemoteRepository",
                               'api:absolute_descriptor' : Path}
+            }.
+api_error_jsonld_(rebase,error(target_branch_not_found(Path),_), JSON) :-
+    format(string(Msg), "The following target descriptor could not be resolved to a branch: ~q", [Path]),
+    JSON = _{'@type' : 'api:RebaseErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:UnresolvableTargetAbsoluteDescriptor',
+                              'api:absolute_descriptor' : Path},
+             'api:message' : Msg
+            }.
+api_error_jsonld_(rebase,error(source_branch_not_found(Path),_), JSON) :-
+    format(string(Msg), "The following source descriptor could not be resolved to a branch: ~q", [Path]),
+    JSON = _{'@type' : 'api:RebaseErrorResponse',
+             'api:status' : 'api:not_found',
+             'api:error' : _{ '@type' : 'api:UnresolvableSourceAbsoluteDescriptor',
+                              'api:absolute_descriptor' : Path},
+             'api:message' : Msg
             }.
 api_error_jsonld_(rebase,error(invalid_target_absolute_path(Path),_), JSON) :-
     format(string(Msg), "The following rebase target absolute resource descriptor string is invalid: ~q", [Path]),
@@ -1646,7 +1722,7 @@ api_error_jsonld_(remote,error(remote_exists(Name),_), JSON) :-
                               'api:remote_name' : Name}
             }.
 api_error_jsonld_(remote,error(invalid_remote_name(Name),_), JSON) :-
-    format(string(Msg), "The remote '~q' cannot be named 'instance' or 'schema'", [Name]),
+    format(string(Msg), "The name ~q is not valid for a remote: it cannot be empty, 'instance' or 'schema'", [Name]),
     JSON = _{'@type' : 'api:RemoteErrorResponse',
              'api:status' : "api:failure",
              'api:message' : Msg,
@@ -1786,6 +1862,16 @@ api_error_jsonld_(user,error(can_not_insert_existing_object_with_id(Id),_), JSON
              'api:error' : _{ '@type' : "api:NoUniqueIdForUser",
                               'api:user_id' : Id}
             }.
+api_error_jsonld_(capability,error(unknown_capabilities_operation(Operation),_), JSON) :-
+    format(string(Msg), "Unknown operation ~q. The operation is \"grant\" or \"revoke\".", [Operation]),
+    JSON = _{'@type' : 'api:CapabilityErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:BadParameterValue",
+                              'api:parameter' : operation,
+                              'api:expected_value' : ["grant", "revoke"],
+                              'api:value' : Operation }
+            }.
 api_error_jsonld_(capability,error(no_role_to_revoke,_), JSON) :-
     format(string(Msg), "You must specify a role to revoke", []),
     JSON = _{'@type' : 'api:CapabilityErrorResponse',
@@ -1865,8 +1951,34 @@ api_error_jsonld_(replace_documents, Error, JSON) :-
     api_document_error_jsonld(replace_documents, Error, JSON).
 api_error_jsonld_(delete_documents, Error, JSON) :-
     api_document_error_jsonld(delete_documents, Error, JSON).
+api_error_jsonld_(diff, error(diff_without_path, _), JSON) :-
+    format(string(Msg), "Missing parameter: path. A data version belongs to a data product, so the address of the request is /api/diff/<organization>/<data product>.", []),
+    JSON = _{'@type' : 'api:DiffErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:MissingParameter",
+                              'api:parameter' : path}
+            }.
+api_error_jsonld_(diff, error(diff_with_number(Param, Type), _), JSON) :-
+    format(string(Msg), "Expected parameter '~s' of type '~s' but found a number: an ~s can not be compared with a number", [Param, Type, Type]),
+    JSON = _{'@type' : 'api:DiffErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:BadParameterType",
+                              'api:parameter' : Param,
+                              'api:expected_type' : Type}
+            }.
 api_error_jsonld_(diff, Error, JSON) :-
     api_document_error_jsonld(diff, Error, JSON).
+api_error_jsonld_(history, error(not_a_branch_descriptor(Descriptor), _), JSON) :-
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "The path ~s is not a branch descriptor", [Path]),
+    JSON = _{'@type' : 'api:HistoryErrorResponse',
+             'api:status' : "api:failure",
+             'api:message' : Msg,
+             'api:error' : _{ '@type' : "api:NotABranchDescriptorError",
+                              'api:absolute_descriptor' : Path}
+            }.
 api_error_jsonld_(history, error(fast_history_not_available, _), JSON) :-
     JSON = _{'@type' : 'api:HistoryErrorResponse',
              'api:status' : "api:failure",
@@ -1917,6 +2029,19 @@ api_error_jsonld_(migration, error(bad_cast_in_schema_migration(Class,Property,O
                               'api:property' : Property,
                               'api:new_type' : New_Type,
                               'api:old_type' : Old_Type }
+            }.
+api_error_jsonld_(migration, error(document_access_impossible(Descriptor, _, _), _), JSON) :-
+    write_at_commit_error_jsonld(Descriptor, migration, JSON).
+api_error_jsonld_(migration, error(document_access_impossible(Descriptor, Graph_Type, Read_Write), _), JSON) :-
+    resolve_absolute_string_descriptor(Path, Descriptor),
+    format(string(Msg), "action '~q' on graph type ~q is impossible on resource ~q", [Read_Write, Graph_Type, Path]),
+    JSON = _{'@type' : 'api:MigrationErrorResponse',
+             'api:status' : "api:failure",
+             'api:error' : _{ '@type' : 'api:DocumentAccessImpossible',
+                              'api:resource_path' : Path,
+                              'api:graph_type' : Graph_Type,
+                              'api:access_type' : Read_Write},
+             'api:message' : Msg
             }.
 api_error_jsonld_(migration, error(no_common_history, _), JSON) :-
     format(string(Msg), "Unable to find a common history between these two resources", []),
@@ -2243,6 +2368,24 @@ api_error_jsonld_(concat, error(not_a_base_layer(Layer, Descriptor), _), JSON) :
                             }
             }.
 
+turtle_error_jsonld(Reason, Context, JSON) :-
+    (   nonvar(Context),
+        Context = stream(_, Line, Column, _),
+        integer(Line)
+    ->  format(string(Msg), "The Turtle does not parse at line ~d, column ~d: ~s", [Line, Column, Reason]),
+        Place = _{ 'api:line' : Line, 'api:column' : Column }
+    ;   format(string(Msg), "The Turtle does not parse: ~s", [Reason]),
+        Place = _{}
+    ),
+    put_dict(Place,
+             _{'@type' : 'api:TurtleSyntaxError',
+               'api:reason' : Reason},
+             Error),
+    JSON = _{'@type' : 'api:TriplesErrorResponse',
+             'api:status' : 'api:failure',
+             'api:error' : Error,
+             'api:message' : Msg}.
+
 documents_phrase(1, "1 document", "needs") :-
     !.
 documents_phrase(Count, Phrase, "need") :-
@@ -2295,6 +2438,7 @@ error_type(API, Type) :-
 error_type_(add_organization, 'api:AddOrganizationErrorResponse').
 error_type_(bundle, 'api:BundleErrorResponse').
 error_type_(check_db, 'api:DbExistsErrorResponse').
+error_type_(changes, 'api:ChangesErrorResponse').
 error_type_(clone, 'api:CloneErrorResponse').
 error_type_(create_db, 'api:DbCreateErrorResponse').
 error_type_(csv, 'api:CsvErrorResponse').
@@ -2738,17 +2882,19 @@ api_document_error_jsonld(Type,error(query_error(missing_type(Query)),_), JSON) 
              'api:error' : _{ '@type' : 'api:QueryMissingType'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_property_for_type(Type, Prop)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_property_for_type(Class, Prop)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains an unrecognised property ~q for type ~q", [Prop, Type]),
+    format(string(Msg), "Query contains an unrecognised property ~q for type ~q", [Prop, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
-             'api:error' : _{ '@type' : 'api:QueryUnrecognizedPropertyForType'},
+             'api:error' : _{ '@type' : 'api:QueryUnrecognizedPropertyForType',
+                              'api:property' : Prop,
+                              'api:type' : Class},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(casting_error(Query, Type)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(casting_error(Query, Class)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains a value ~q which can not be cast to the given type ~q", [Query, Type]),
+    format(string(Msg), "Query contains a value ~q which can not be cast to the given type ~q", [Query, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryCastingError'},
@@ -2770,25 +2916,25 @@ api_document_error_jsonld(Type,error(query_error(regex_not_valid(Regex)),_), JSO
              'api:error' : _{ '@type' : 'api:QueryRegexInvalid'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(get_documents,error(query_error(regex_against_non_string(Type, Regex)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(regex_against_non_string(Class, Regex)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query contains a regex ~q which is attempting to match a ~q", [Regex,Type]),
+    format(string(Msg), "Query contains a regex ~q which is attempting to match a ~q", [Regex,Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryRegexNotAString'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_query_format_for_datatype(Type, Query)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_query_format_for_datatype(Class, Query)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query format ~q is invalid for type ~q", [Query,Type]),
+    format(string(Msg), "Query format ~q is invalid for type ~q", [Query,Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryInvalidFormat'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(unknown_type(Type)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(unknown_type(Class)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query has an unknown type ~q", [Type]),
+    format(string(Msg), "Query has an unknown type ~q", [Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryUnknownType'},
@@ -2802,9 +2948,9 @@ api_document_error_jsonld(Type,error(query_error(not_a_query_document_list(Docum
              'api:error' : _{ '@type' : 'api:QueryOneOfNotDocumentList'},
              'api:message' : Msg
             }.
-api_document_error_jsonld(Type,error(query_error(not_a_subclass(Type, Query_Type_Ex)),_), JSON) :-
+api_document_error_jsonld(Type,error(query_error(not_a_subclass(Class, Query_Type_Ex)),_), JSON) :-
     document_error_type(Type, JSON_Type),
-    format(string(Msg), "Query provided a type ~q which was not subsumed by documents of type ~q.", [Query_Type_Ex, Type]),
+    format(string(Msg), "Query provided a type ~q which was not subsumed by documents of type ~q.", [Query_Type_Ex, Class]),
     JSON = _{'@type' : JSON_Type,
              'api:status' : 'api:failure',
              'api:error' : _{ '@type' : 'api:QueryTypeNotSubsumed'},

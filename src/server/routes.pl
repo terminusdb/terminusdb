@@ -893,7 +893,9 @@ history_handler(get, Path, Request, System_DB, Auth) :-
                        complete(Complete),
                        diff(Diff)],
             (   Streaming = true
-            ->  write_cors_headers(Request),
+            ->  % An error needs its own status, so it has to come before the headers.
+                history_descriptor(System_DB, Auth, Path, Descriptor),
+                write_cors_headers(Request),
                 format('Status: 200~n'),
                 format('Content-Type: application/x-ndjson; charset=UTF-8~n'),
                 format('Cache-Control: no-cache~n'),
@@ -901,7 +903,7 @@ history_handler(get, Path, Request, System_DB, Auth) :-
                 format('Connection: close~n'),
                 format("Transfer-Encoding: chunked~n~n"),
                 flush_output,
-                api_document_history_streaming(System_DB, Auth, Path, Id, Options)
+                api_document_history_streaming(Descriptor, Id, Options)
             ;   api_document_history(System_DB, Auth, Path, Id, Result, Options),
                 write_cors_headers(Request),
                 reply_json(Result, [width(0)])
@@ -951,7 +953,7 @@ frame_handler(get, Path, Request, System_DB, Auth) :-
                     expand_abstract: Expand_Abstract
                 },
                 api_class_frame(System_DB, Auth, Path, Class, Frame, Options)
-            ;   throw(error(bad_parameter_value(format, Format), _))
+            ;   throw(error(bad_parameter_value(format, [frame,jsonschema], Format), _))
             ),
             write_cors_headers(Request),
             reply_json(Frame, [width(0)])
@@ -1050,12 +1052,12 @@ woql_handler_helper(Request, System_DB, Auth, Path_Option) :-
 
 clone_handler(post, Organization, DB, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (get_payload(Database_Document,Request),
-         _{ comment : Comment,
-            label : Label,
-            remote_url: Source} :< Database_Document),
-        error(bad_api_document(Database_Document,[comment,label,remote_url]),_)),
+    required_members(Request,
+                     _{ comment : Comment,
+                        label : Label,
+                        remote_url: Source},
+                     [comment,label,remote_url],
+                     Database_Document),
 
     (   _{ public : Public } :< Database_Document
     ->  true
@@ -1204,7 +1206,7 @@ fetch_handler(post,Path,Request, System_DB, Auth) :-
         Request,
         (   do_or_die(
                 request_remote_authorization(Request, Authorization),
-                error(no_remote_authorization_for_fetch,_)),
+                error(no_remote_authorization, _)),
 
             remote_fetch(System_DB, Auth, Path, authorized_fetch(Authorization),
                          New_Head_Layer_Id, Head_Has_Updated),
@@ -1711,17 +1713,12 @@ test(pack_nothing, [
 unpack_handler(post, Path, Request, System_DB, Auth) :-
 
     % This really should use API versioning
-    do_or_die(
-        (   get_payload(Document, Request),
-            (   (   is_dict(Document),
-                    _{ resource_uri : Resource_Uri } :< Document,
-                    Resource_Or_Payload = resource(Resource_Uri)
-                )
-            ->  true
-            ;   Resource_Or_Payload = payload(Document)
-            )
-        ),
-        error(bad_api_document(Document,[resource_uri]),_)),
+    (   get_payload(Document, Request),
+        \+ is_dict(Document)
+    ->  Resource_Or_Payload = payload(Document)
+    ;   required_members(Request, _{ resource_uri : Resource_Uri }, [resource_uri], _),
+        Resource_Or_Payload = resource(Resource_Uri)
+    ),
 
     api_report_errors(
         unpack,
@@ -1775,11 +1772,11 @@ tus_auth_wrapper(Goal,Request) :-
                  methods([options,post])]).
 
 push_handler(post,Path,Request, System_DB, Auth) :-
-    do_or_die(
-        (  get_payload(Document, Request),
-           _{ remote : Remote_Name,
-              remote_branch : Remote_Branch } :< Document),
-        error(bad_api_document(Document,[remote,remote_branch]),_)),
+    required_members(Request,
+                     _{ remote : Remote_Name,
+                        remote_branch : Remote_Branch },
+                     [remote,remote_branch],
+                     Document),
 
     (   get_dict(push_prefixes, Document, true)
     ->  Push_Prefixes = true
@@ -1793,7 +1790,7 @@ push_handler(post,Path,Request, System_DB, Auth) :-
                  {Request}/[Remote_Url,Payload]>>(
                      do_or_die(
                          request_remote_authorization(Request, Authorization),
-                         error(no_remote_authorization)
+                         error(no_remote_authorization, _)
                      ),
                      authorized_push(Authorization, Remote_Url, Payload)
                  ),
@@ -2110,21 +2107,20 @@ test(push_nonempty_to_earlier_nonempty_advances_remote_head,
 pull_handler(post,Path,Request, System_DB, Local_Auth) :-
     % Could we not just ask for the default remote?
     % Could we not just ask for the default remote?
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote : Remote_Name,
-               remote_branch : Remote_Branch_Name
-             } :< Document),
-        error(bad_api_document(Document, [remote, remote_branch]),_)),
-
-    do_or_die(
-        request_remote_authorization(Request, Remote_Auth),
-        error(no_remote_authorization)),
+    required_members(Request,
+                     _{ remote : Remote_Name,
+                        remote_branch : Remote_Branch_Name },
+                     [remote, remote_branch],
+                     _Document),
 
     api_report_errors(
         pull,
         Request,
-        (   pull(System_DB, Local_Auth, Path, Remote_Name, Remote_Branch_Name,
+        (   do_or_die(
+                request_remote_authorization(Request, Remote_Auth),
+                error(no_remote_authorization, _)),
+
+            pull(System_DB, Local_Auth, Path, Remote_Name, Remote_Branch_Name,
                  authorized_fetch(Remote_Auth),
                  Result),
             JSON_Base = _{'@type' : 'api:PullResponse',
@@ -2443,9 +2439,11 @@ test(pull_from_something_to_something_equal_other_branch,
                  methods([options,post,delete])]).
 
 branch_handler(post, Path, Request, System_DB, Auth) :-
+    % A request without a body is refused, it does not ask for an empty branch.
     do_or_die(
-        get_payload(Document, Request),
-        error(bad_api_document(Document, []),_)),
+        get_payload(_, Request),
+        error(bad_api_document(json{}, []),_)),
+    required_members(Request, _{}, [], Document),
 
     (   get_dict(origin, Document, Origin_Path)
     ->  Origin_Option = branch(Origin_Path)
@@ -2578,7 +2576,8 @@ resolve_prefix_path(Path, DB_Path, Prefix_Name) :-
     atom_string(Path, Path_String),
     split_string(Path_String, "/", "", Parts),
     length(Parts, Len),
-    Len >= 3,
+    do_or_die(Len >= 3,
+              error(invalid_absolute_path(Path), _)),
     % Last part is prefix name (URL-encoded)
     append(DB_Parts, [Prefix_Name_Encoded], Parts),
     atomics_to_string(DB_Parts, "/", DB_Path),
@@ -2733,10 +2732,7 @@ organization_handler(delete, Name, Request, System_DB, Auth) :-
  */
 squash_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ commit_info : Commit_Info0 } :< Document),
-        error(bad_api_document(Document, [commit_info]), _)),
+    required_members(Request, _{ commit_info : Commit_Info0 }, [commit_info], _Document),
     maybe_inject_auth_user(Auth, Commit_Info0, Commit_Info),
     api_report_errors(
         squash,
@@ -2766,10 +2762,7 @@ squash_handler(post, Path, Request, System_DB, Auth) :-
  */
 reset_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ commit_descriptor : Ref } :< Document),
-        error(bad_api_document(Document, [commit_descriptor]), _)),
+    required_members(Request, _{ commit_descriptor : Ref }, [commit_descriptor], _Document),
 
     api_report_errors(
         reset,
@@ -2838,12 +2831,11 @@ test(optimize_system, [
 
 remote_handler(post, Path, Request, System_DB, Auth) :-
 
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote_name : Remote_Name,
-               remote_location : URL
-             } :< Document),
-        error(bad_api_document(Document, [remote_name, remote_location]), _)),
+    required_members(Request,
+                     _{ remote_name : Remote_Name,
+                        remote_location : URL },
+                     [remote_name, remote_location],
+                     _Document),
 
     api_report_errors(
         remote,
@@ -2869,12 +2861,11 @@ remote_handler(delete, Path, Request, System_DB, Auth) :-
             cors_reply_json(Request, _{'@type' : 'api:RemoteResponse',
                                        'api:status' : "api:success"}))).
 remote_handler(put, Path, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ remote_name : Remote_Name,
-               remote_location : URL
-             } :< Document),
-        error(bad_api_document(Document, [remote_name]), _)),
+    required_members(Request,
+                     _{ remote_name : Remote_Name,
+                        remote_location : URL },
+                     [remote_name, remote_location],
+                     _Document),
 
     api_report_errors(
         remote,
@@ -2923,12 +2914,11 @@ remote_handler(get, Path, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 patch_handler(post, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(Document, Request),
-            _{ before : Before,
-               patch : Patch
-             } :< Document),
-        error(bad_api_document(Document, [before, patch]), _)),
+    required_members(Request,
+                     _{ before : Before,
+                        patch : Patch },
+                     [before, patch],
+                     Document),
 
     % We should take options about final state here.
     api_report_errors(
@@ -2949,10 +2939,7 @@ patch_handler(post, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 patch_handler(post, Path, Request, System_DB, Auth) :-
-    do_or_die(
-        (   get_payload(JSON, Request),
-            _{ patch : Patch } :< JSON),
-        error(bad_api_document(JSON, [patch]), _)),
+    required_members(Request, _{ patch : Patch }, [patch], JSON),
     % We should take options about final state here.
     api_report_errors(
         patch,
@@ -2993,7 +2980,7 @@ patch_handler(post, Path, Request, System_DB, Auth) :-
  * Reset a branch to a new commit.
  */
 diff_handler(post, Path, Request, System_DB, Auth) :-
-    get_payload(Document, Request),
+    required_members(Request, _{}, [], Document),
     do_or_die((   _{ before : Before,
                      after : After
                    } :< Document,
@@ -3032,8 +3019,12 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
     api_report_errors(
         diff,
         Request,
-        (   (   Operation = document
-            ->  api_diff(System_DB, Auth, Before, After, Patch, Options)
+        (   die_if((   Operation \= document,
+                       is_dict(Path)),
+                   error(diff_without_path, _)),
+            (   Operation = document
+            ->  assert_comparable(Before, After),
+                api_diff(System_DB, Auth, Before, After, Patch, Options)
             ;   Operation = versioned_document
             ->  api_diff_id(System_DB, Auth, Path, Before_Version,
                             After_Version, Doc_ID, Patch, Options)
@@ -3049,6 +3040,18 @@ diff_handler(post, Path, Request, System_DB, Auth) :-
             cors_reply_json(Request, Patch)
         )
     ).
+
+% No patch turns an object or a list into a number, so an answer would say that they are equal.
+assert_comparable(Before, After) :-
+    strip_wire_hints(After, Bare_After),
+    die_if((   number(Bare_After),
+               container_type(Before, Type)),
+           error(diff_with_number(after, Type), _)).
+
+container_type(Value, object) :-
+    is_dict(Value).
+container_type(Value, array) :-
+    is_list(Value).
 
 %%%%%%%%%%%%%%%%%%%% Changes handler %%%%%%%%%%%%%%%%%%%%%%%%%
 :- tdb_http_handler(api(changes/Path), cors_handler(Method, changes_handler(Path)),
@@ -3361,6 +3364,7 @@ organizations_users_handler(get, Org, Path, Request, System_DB, Auth) :-
             ;   Path_List = [User,databases]
             ->  api_get_organizations_users_databases(System_DB, Auth, Org, User, Databases),
                 cors_reply_json(Request,Databases)
+            ;   throw(error(invalid_path(Path), _))
             )
         )
     ).
@@ -3668,11 +3672,22 @@ handle_graphql_error(error(invalid_absolute_path(Path), _), Request) :-
                     [status(403)]).
 handle_graphql_error(error(unresolvable_absolute_descriptor(Desc), _), Request) :-
     resolve_absolute_string_descriptor(Path, Desc),
-    format(string(Msg), "Unable to resolve an invalid absolute path for descriptor ~q",
+    format(string(Msg), "Path not found: ~q", [Path]),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg, extensions: json{code: "NOT_FOUND"}}]},
+                    [status(404)]).
+handle_graphql_error(error(unknown_database(Organization, Database), _), Request) :-
+    format(string(Msg), "Unknown database: ~s/~s", [Organization, Database]),
+    cors_reply_json(Request,
+                    json{'errors': [json{message: Msg, extensions: json{code: "NOT_FOUND"}}]},
+                    [status(404)]).
+handle_graphql_error(error(immutable_graph_update(Desc), _), Request) :-
+    resolve_absolute_string_descriptor(Path, Desc),
+    format(string(Msg), "A commit can not be changed, so nothing was written to ~q. Write to a branch.",
            [Path]),
     cors_reply_json(Request,
-                    json{'errors': [json{message: Msg}]},
-                    [status(403)]).
+                    json{'errors': [json{message: Msg, extensions: json{code: "BAD_REQUEST"}}]},
+                    [status(400)]).
 handle_graphql_error(error(bad_parameter_type(Param, Type, Value), _), Request) :-
     format(string(Msg), "Invalid value for parameter ~q (expected ~q): ~q",
            [Param, Type, Value]),
@@ -4933,6 +4948,25 @@ get_payload(Payload,Request) :-
     memberchk(name(payload), Meta),
     form_part_text(Meta, Value, Text),
     read_json_dict(Text, Payload).
+
+/*
+ * required_members(+Request, ?Members, +Names, -Document) is det.
+ *
+ * Unify Members with the body of the request. The error shows the body, so the
+ * body is read apart from the test: do_or_die/2 undoes the bindings of a goal
+ * that fails. The body of a request without one is an empty object.
+ */
+required_members(Request, Members, Names, Document) :-
+    (   get_payload(Payload, Request),
+        Payload \== eof
+    ->  Document = Payload
+    ;   Document = json{}),
+    (   is_dict(Document),
+        Members :< Document
+    ->  true
+    ;   strip_wire_hints(Document, Shown),
+        throw(error(bad_api_document(Shown, Names), _))
+    ).
 
 /*
  * request_remote_authorization(Request, Authorization) is det.

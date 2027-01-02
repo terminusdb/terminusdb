@@ -26,6 +26,7 @@
 :- use_module(library(lists)).
 :- use_module(library(apply)).
 :- use_module(library(pairs)).
+:- use_module(api_frame, [assert_class_exists/2]).
 :- use_module(core(query)).
 :- use_module(core(transaction)).
 :- use_module(core(account)).
@@ -49,7 +50,8 @@ api_class_jsonschema(System_DB, Auth, Path, Class_Spec, JSON) :-
         error(unresolvable_collection(Descriptor),_)),
     assert_read_access(Context),
     (   Class_Spec = uri(Class)
-    ->  tdb_class_to_json_schema(Context, Class, JSON)
+    ->  assert_class_exists(Context, Class),
+        tdb_class_to_json_schema(Context, Class, JSON)
     ;   all_class_jsonschema(Context, JSON)
     ).
 

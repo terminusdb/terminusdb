@@ -85,6 +85,7 @@
               capture_ref/4,
               schema_document_exists/2,
               document_exists/2,
+              untyped_document_exists/2,
               compress_schema_uri/4,
               compress_schema_uri/3,
               compress_dict_uri/4,
@@ -5097,15 +5098,29 @@ schema_document_exists(Transaction, Id) :-
     ground(Schema_Layer),
     database_prefixes(Transaction, Prefixes),
     prefix_expand_schema(Id, Prefixes, Id_Ex),
-    subject_id(Schema_Layer, Id_Ex, _).
+    has_type(Schema_RWO, Id_Ex).
 
 document_exists(Transaction, Id) :-
+    instance_subject(Transaction, Id, Instance_RWO, Id_Ex),
+    has_type(Instance_RWO, Id_Ex).
+
+% Without a schema a subject needs no type to be read as a document.
+untyped_document_exists(Transaction, Id) :-
+    instance_subject(Transaction, Id, Instance_RWO, Id_Ex),
+    xrdf([Instance_RWO], Id_Ex, _, _),
+    !.
+
+instance_subject(Transaction, Id, Instance_RWO, Id_Ex) :-
     [Instance_RWO] = (Transaction.instance_objects),
     Instance_Layer = (Instance_RWO.read),
     ground(Instance_Layer),
     database_prefixes(Transaction, Prefixes),
-    prefix_expand(Id, Prefixes, Id_Ex),
-    subject_id(Instance_Layer, Id_Ex, _).
+    prefix_expand(Id, Prefixes, Id_Ex).
+
+% The dictionary of a layer keeps the name of a deleted document, its triples are gone.
+has_type(RWO, Id) :-
+    xrdf([RWO], Id, rdf:type, _),
+    !.
 
 :- begin_tests(json_stream, [concurrent(true)]).
 :- use_module(core(util)).
